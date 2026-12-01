@@ -7,5 +7,5 @@
   "runtime_exe": "RAZDA4A_XEN.exe",
   "launcher_exe": "RAZDA4A XEN Launcher.exe",
   "source_commit": "4af821b",
-  "notes": "Stable Wave 14 (Stage 3.8) release before the 9712f03 mesh regression, with safe default launcher flags (VICTORY_FILE_PHYSICAL=0, VICTORY_STAGING_BAR=0; FILE_PHYSICAL=1 in Safe Mode)."
+  "notes": "Stable Wave 14 (Stage 3.8) release before the 9712f03 mesh regression, rebuilt with embedded D3D12 Agility SDK 1.620.2 exports (D3D12SDKVersion=620, D3D12SDKPath) for Windows 10 compatibility, plus safe default launcher flags (VICTORY_FILE_PHYSICAL=0, VICTORY_STAGING_BAR=0; FILE_PHYSICAL=1 in Safe Mode)."
 }
