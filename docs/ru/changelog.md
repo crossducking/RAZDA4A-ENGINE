@@ -10,3 +10,7 @@
 - **Целостность буферов и плавный PSO pacing:** `VICTORY_WC_KEEP_STORES=1`, `VICTORY_WC_NO_BACK_MIN_KB=256`, `VICTORY_JOIN_PARTS=12`, сглаживание FrameGen EMA (`VICTORY_FRAMEGEN_EMA=1`) и ограничение первого ожидания холодных PSO.
 - **Безопасные дефолты в `RAZDA4A XEN.bat`:** в профиле Main выставлены `VICTORY_FILE_PHYSICAL=0` и `VICTORY_STAGING_BAR=0` для стабильной работы на Windows 10/11 и системах без ReBAR; в Safe Mode включается `VICTORY_FILE_PHYSICAL=1` и снижаются лимиты VRAM.
 - **Включает базу Wave 11–13:** переносимый бинарь `x86-64-v3`, фикс геометрии листвы/пропов, `.NET 8 WPF` лаунчер v1, опциональный пропуск заставок, живая плашка компиляции шейдеров, встроенный Agility SDK `1.620.2` и Safe Mode для 8 ГБ VRAM.
+
+### Wave 14 Hotfix (Windows 10 Agility SDK)
+
+- **Исправлен краш при запуске на Windows 10 (`hr=0x80070057` / `0xc0000005`):** бинарник `RAZDA4A_XEN.exe` пересобран из того же коммита Wave 14 (`4af821b`) с `D3D12\D3D12Core.dll` в папке сборки — вшиты PE-экспорты `D3D12SDKVersion=620` и `D3D12SDKPath=".\D3D12\"`, благодаря чему Windows 10 загружает комплектный Agility SDK `1.620.2` вместо системного D3D12 (SM 6.5).
