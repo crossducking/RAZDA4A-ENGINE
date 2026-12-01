@@ -1,82 +1,88 @@
-﻿<p align="center">
-  <b>English</b> · <a href="README.ru.md">Русский</a>
-</p>
+﻿# RAZDA4A ENGINE — Developer & Source Branch (`dev`) · formerly RAZDA4A XEN
 
-# RAZDA4A XEN — Developer & Source Branch (`dev`)
+**RAZDA4A ENGINE is the continuation of RAZDA4A XEN under a new name.** This `dev` branch holds 100% of the open-source **Wave 14 (Stage 3.8, `4af821b`)** Rust runtime, `.NET 8 WPF` launcher source code, tests, CI, and safe default launch scripts matching the prebuilt release on [`main`](https://github.com/crossducking/RAZDA4A-ENGINE/tree/main).
 
-> **Just want to play?** Ready-to-run binaries, the `.NET 8 WPF` GUI launcher, DLLs, and presets live on **[`main`](https://github.com/crossducking/RAZDA4A-ENGINE/tree/main)** ([Download `main.zip`](https://github.com/crossducking/RAZDA4A-ENGINE/archive/refs/heads/main.zip)).
-> This **`dev`** branch holds 100% of the open-source Rust runtime, WPF launcher source code, tests, CI, and engineering reports for developers and self-builders.
+[Русская версия (README.ru.md)](README.ru.md)
 
-## Repository Layout
+## Repository branches
+
+- **[`main`](https://github.com/crossducking/RAZDA4A-ENGINE/tree/main) — Stable ready-to-run release (Wave 14 · Stage 3.8 + safe tuned defaults):** prebuilt runtime (`RAZDA4A_XEN.exe`), `.NET 8 WPF` launcher, Agility SDK, FidelityFX DLLs, and presets.
+- **[`dev`](https://github.com/crossducking/RAZDA4A-ENGINE/tree/dev) — Matching open-source code (this branch):** full Wave 14 (Stage 3.8) Rust runtime + WPF launcher sources, safe default launch scripts (`VICTORY_FILE_PHYSICAL=0`, `VICTORY_STAGING_BAR=0`; Safe Mode enables `VICTORY_FILE_PHYSICAL=1`), unit tests, and `xtask` policy guards.
+- **[`v2-clean`](https://github.com/crossducking/RAZDA4A-ENGINE/tree/v2-clean) — v2 overview and roadmap:** the next runtime for budget and mid-range PCs; all active v2 development is currently local.
+
+---
+
+## Why `dev` and `main` are aligned on Wave 14 (Stage 3.8)
+
+Both `main` and `dev` now match the **Wave 14 (Stage 3.8, `4af821b`)** codebase:
+- **Exact source-to-binary parity:** anyone who does not trust unsigned prebuilt binaries on `main` can inspect and compile the exact matching Wave 14 runtime and launcher directly from this branch.
+- **No post-Wave 14 mesh deformation regressions:** predates the experimental descriptor changes that introduced character mesh/face stretching in later Wave 15/16 builds.
+- **Safe default profiles:** both `RAZDA4A XEN.bat` and `tools/launcher/Services/EnvCatalog.cs` default to `VICTORY_FILE_PHYSICAL=0` and `VICTORY_STAGING_BAR=0` in the Main profile for broader Windows 10 WDDM 2.7 and non-ReBAR stability, while Safe Mode enables `VICTORY_FILE_PHYSICAL=1` and tighter VRAM budgets.
+
+---
+
+## Repository layout
 
 | Path | Role |
 |---|---|
-| `apps/victory/` | Main runtime executable (`RAZDA4A_XEN.exe` / `victory.exe`) |
-| `crates/victory-gpu/` | D3D12 translation layer, command-list workers (`thin`), descriptors, shadow copy-back, FSR 3.1.6 FG & FSR 4.1.2 ML, HUD/banner |
-| `crates/victory-hle/` | Console HLE (`xmem`, `gameinput`, `bink` skip-intro hook, `dsp`, threading) |
-| `crates/victory-formats/` | Console texture & buffer format layouts |
-| `tools/launcher/` | `.NET 8 WPF` GUI launcher (`RAZDA4A XEN Launcher.exe`, zero external NuGet dependencies) |
+| `apps/victory/` | Main runtime executable (`victory.exe`, shipped on `main` as `RAZDA4A_XEN.exe`) |
+| `crates/victory-gpu/` | D3D12 translation layer, command-list workers (`thin`), `ro_tex_epoch` / `FreshTable`, `SharedShadowPool`, FSR 3.1.6 FG & FSR 4.1.2 ML, HUD/banner |
+| `crates/victory-hle/` | Runtime HLE (`xmem`, `gameinput`, `bink` skip-intro hook, `dsp`, threading & affinity virtualization) |
+| `crates/victory-formats/` | Texture & buffer format layouts |
+| `crates/victory-shader/` | Shader decoder & lowering pipeline |
+| `tools/launcher/` | `.NET 8 WPF` GUI launcher (`Razda4aLauncher.csproj` → `RAZDA4A XEN Launcher.exe`, zero external NuGet dependencies) |
 | `xtask/` | Build & CI guards: `agility` (D3D12 Agility SDK), `policy` (asset/trademark guard), `switches` (doc/code switch sync) |
 | `presets/`, `RAZDA4A XEN.bat`, `launcher_ui.ps1` | Zero-prerequisite fallback batch/PowerShell launcher & profiles |
-| `docs/` | Architecture, asset policy, Wave plans, README governance (`docs/README-RULES.md`), and benchmark checkpoints (`docs/reports/`) |
+| `docs/` | Architecture notes, asset policy, launcher spec, and engineering documentation |
 
-## Building from Source (Wave 13)
+---
+
+## Building from source (Wave 14 · Stage 3.8)
 
 ### Prerequisites
-- **Windows 10/11 x64**
-- **Rust MSVC toolchain** (see `rust-toolchain.toml` — never use `-gnu`)
+- **Windows 10 or 11 (64-bit)**
+- **Rust MSVC toolchain** (`1.98.1`, see `rust-toolchain.toml` — never use `-gnu`)
 - **`.NET 8 SDK`** (only required if building `RAZDA4A XEN Launcher.exe`)
 
-### 1. Build the D3D12 Runtime (`victory.exe` -> `RAZDA4A_XEN.exe`)
+### 1. Build the D3D12 runtime (`victory.exe` → `RAZDA4A_XEN.exe`)
 
 ```powershell
 # Fetch Windows 10 D3D12 Agility SDK (once per fresh checkout)
 cargo xtask agility
 
-# Portable x86-64-v3 release build (AMD Zen 2-5 & Intel Haswell-Arrow Lake)
+# Portable x86-64-v3 release build (AMD Zen 2–5 & Intel Haswell–Arrow Lake)
 $env:RUSTFLAGS = "-C target-cpu=x86-64-v3"
-cargo build --release --locked -p victory
+cargo build --release --locked -p victory --bin victory
 ```
 
 Output binary: `target\release\victory.exe` (shipped on `main` as `RAZDA4A_XEN.exe`).
 
-### 2. Build the `.NET 8 WPF` GUI Launcher (`RAZDA4A XEN Launcher.exe`)
+### 2. Build the `.NET 8 WPF` GUI launcher (`RAZDA4A XEN Launcher.exe`)
 
 ```powershell
-dotnet publish tools\launcher\Razda4aXen.Launcher.csproj `
+dotnet publish tools\launcher\Razda4aLauncher.csproj `
   -c Release -r win-x64 --self-contained false `
   -p:PublishSingleFile=true
 ```
 
-### 3. Mandatory Verification Checks
+### 3. Verification checks
 
 ```powershell
-# Asset policy + switch documentation sync (MUST pass before every commit/PR)
+# Asset policy + switch documentation sync
 cargo test --offline --locked -p xtask
 cargo xtask policy
 
 # Targeted unit tests
 cargo test --offline --locked -p victory-formats --lib texture::
 cargo test --offline --locked -p victory-hle --lib -- xmem:: gameinput::
-cargo test --offline --locked -p victory-gpu --lib -- watch:: host::panel::tests tiles::tests::show_from
 ```
 
-## Development Workflow & Rules
+---
 
-- **One commit = one atomic change.** Never mix refactoring, optimization, and unrelated fixes in one commit.
-- **Honest A/B benchmarking:** Always measure **Native FPS (FG OFF)** separately from **Displayed FPS (FSR FG 2x)** on identical warm-cache runs and record verdicts in `docs/reports/checkpoint-NN.md`.
-- **Zero proprietary content:** Never commit game files, SDK headers, personal paths, or trademarked game/studio names — enforced by [`docs/asset-policy.md`](docs/asset-policy.md) and `cargo xtask policy`.
-- **Separate `main` vs `dev` READMEs:** Never copy `dev` README onto `main` or vice-versa; every push to `main` must update the user-facing EN/RU READMEs, `WAVE.json`, `SHA256SUMS.txt`, and `docs/{en,ru}/`. Full rules: [`docs/README-RULES.md`](docs/README-RULES.md).
-- **Agent engineering manual:** [`AGENTS.md`](AGENTS.md).
+## What we are building next (`v2-clean`)
 
-## Key Engineering Docs
+**All active v2 development is currently local.** We are rebuilding the runtime from scratch for budget and mid-range PCs, aiming for steadier frame times, lower memory pressure on 16 GB RAM, and predictable behaviour. See [`v2-clean`](https://github.com/crossducking/RAZDA4A-ENGINE/tree/v2-clean) for the current status and roadmap.
 
-- [`docs/architecture.md`](docs/architecture.md) — runtime & GPU pipeline architecture
-- [`docs/asset-policy.md`](docs/asset-policy.md) — strict clean-room repository rules
-- [`docs/README-RULES.md`](docs/README-RULES.md) — README governance for `main` and `dev`
-- [`docs/GUI-LAUNCHER-SPEC.md`](docs/GUI-LAUNCHER-SPEC.md) — WPF launcher design & safety contract
-- [`docs/reports/checkpoint-02.md`](docs/reports/checkpoint-02.md) — latest Wave 13 benchmarks & A/B verdicts
+## License
 
-## License & Credits
-
-Derived from [VIctory](https://github.com/Marvisak/VIctory) by Marvisak under **GPL-3.0-or-later** ([LICENSE](LICENSE)). Ready-to-run releases ship on [`main`](https://github.com/crossducking/RAZDA4A-ENGINE/tree/main).
+Distributed under **[GPL-3.0-or-later](LICENSE)**. Supply your own target executable and content; this repository contains no game data or proprietary assets.
