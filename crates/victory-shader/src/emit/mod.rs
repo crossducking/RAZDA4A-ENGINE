@@ -123,12 +123,9 @@ pub use sampler::StaticSampler;
 pub use lower::{host_settings, set_host_max_wave, set_host_rdna, set_thread_max_wave};
 pub use rect::rect_list_gs;
 pub use shader::{
-    CBV_META_BYTES, CBV_META_COUNT, CBV_SHADOW_SLOTS, MEMORY_FAULTS, MEMORY_PAGES, MEMORY_READ_ONLY,
-    ROOT_CBV_SPACE, SAMPLER_SPACE, SLOT_CBV_META, SLOT_FAULTS, SLOT_MEMORY, SLOT_STRIDES,
-    SLOT_STRIDES_BYTES, SLOT_STRIDES_COUNT, USER_CBV_BASE, USER_DATA_SPACE, USER_DISPATCH_THREADS_X,
-    USER_MEMORY_BASE, USER_ROOT_ADDRESS, USER_VIEW_ADDRESS, USER_VIEW_BIAS, VIEW_ADDRESSES,
-    VIEW_INTEGER, VIEW_SIGNED, VIEW_STRIDE_BITS, constants_raw, constants_zero_cbv, raw_views,
-    set_raw_views, set_view_heap_limit, view_heap_limit,
+    MEMORY_FAULTS, MEMORY_PAGES, MEMORY_READ_ONLY, ROOT_CBV_SPACE, SAMPLER_SPACE, SLOT_FAULTS, SLOT_MEMORY, SLOT_STRIDES,
+    SLOT_STRIDES_BYTES, SLOT_STRIDES_COUNT, VIEW_ADDRESSES, USER_DATA_SPACE, VIEW_INTEGER, VIEW_SIGNED, VIEW_STRIDE_BITS, USER_DISPATCH_THREADS_X, USER_MEMORY_BASE, USER_ROOT_ADDRESS, USER_VIEW_ADDRESS, USER_VIEW_BIAS,
+    constants_raw, raw_views, set_raw_views, set_view_heap_limit, view_heap_limit,
 };
 
 /// The loop limit without an override: 2^20.
@@ -302,7 +299,6 @@ pub fn translation_fingerprint() -> Vec<u8> {
     out.extend_from_slice(&lower::host_rdna().to_le_bytes());
     out.extend_from_slice(&shader::view_heap_limit().to_le_bytes());
     out.extend_from_slice(&shader::raw_views().to_le_bytes());
-    out.push(u8::from(shader::constants_zero_cbv()));
     out.extend_from_slice(&loop_limit().to_le_bytes());
     out.push(group_sync());
     out.extend_from_slice(&shader_opt().to_le_bytes());
@@ -387,51 +383,6 @@ pub struct UserData {
     pub root: RootType,
     /// Dword within the parameter.
     pub dword: u32,
-}
-
-/// A fixed table binding whose typed buffer carries 16-bit unsigned words.
-#[derive(Clone, Copy)]
-pub struct TableUint16 {
-    pub slot: u8,
-    pub offset_dwords: u32,
-    pub components: u8,
-}
-
-thread_local! {
-    static TABLE_UINT16: std::cell::Cell<&'static [TableUint16]> = const { std::cell::Cell::new(&[]) };
-}
-
-/// Translates a shader for a known set of descriptor formats. The caller
-/// must select the resulting pipeline only when the bound views match.
-pub fn translate_table_uint16(
-    container: &[u8],
-    bindings: &'static [TableUint16],
-) -> Result<HostShader, ShaderError> {
-    with_table_uint16(bindings, || translate(container))
-}
-
-fn with_table_uint16<T>(bindings: &'static [TableUint16], run: impl FnOnce() -> T) -> T {
-    struct Restore(&'static [TableUint16]);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            TABLE_UINT16.set(self.0);
-        }
-    }
-    let _restore = Restore(TABLE_UINT16.replace(bindings));
-    run()
-}
-
-fn table_uint16_components(resource: &crate::UsedResource) -> Option<u32> {
-    if resource.root != RootType::Table {
-        return None;
-    }
-    TABLE_UINT16
-        .get()
-        .iter()
-        .find(|binding| {
-            binding.slot == resource.slot && binding.offset_dwords == resource.table_offset_dwords
-        })
-        .map(|binding| u32::from(binding.components))
 }
 
 /// Translates the vertex, pixel, compute or mesh program of a console
@@ -2729,154 +2680,6 @@ mod tests {
             let got = out.iter().find(|o| o[..5].iter().any(|&w| w != 0)).map(|o| o[..5].to_vec());
             assert_eq!(got.as_deref(), Some(&want[..]), "switch {raw}: {out:x?}");
         }
-    }
-
-    /// Zero-host CBV virtualization (`VICTORY_ZERO_CBV=1`): a table CBV at an
-    /// unaligned 4-byte offset inside a shared whole-buffer raw SRV reads exact
-    /// constant dwords (at both constant and dynamic offsets) and zero-clamps
-    /// dwords past its declared size without any host CBV/SRV descriptor per CBV.
-    #[test]
-    #[cfg(windows)]
-    fn zero_cbv_reads_unaligned_and_oob_via_metadata_table() {
-        let mut words: Vec<u32> = vec![
-            0xBE85_0380, // s_mov_b32 s5, 0
-            0xF408_0202,
-            0xFA00_0000, // s_load_dwordx4 s[8:11], s[4:5], 0x0 (the constant buffer at slot 0)
-            0xF408_0302,
-            0xFA00_0020, // s_load_dwordx4 s[12:15], s[4:5], 0x20 (the UAV at slot 1)
-            0xF428_0404,
-            0xFA00_0010, // s_buffer_load_dwordx4 s[16:19], s[8:11], 0x10 (bytes 16..32; size=24 => dwords 2,3 OOB=0!)
-            0xF420_0504,
-            0x0000_0000, // s_buffer_load_dword s20, s[8:11], s0 (dynamic offset 8)
-        ];
-        for (out, s) in (16..21u32).enumerate() {
-            words.push(0x7E00_0000 | 1 << 17 | 0x001 << 9 | s);
-            words.push(0x38 << 26 | 0x1C << 18 | (4 * out as u32));
-            words.push(0x80 << 24 | (12 >> 2) << 16 | 1 << 8);
-        }
-        words.push(0xBF81_0000); // s_endpgm
-        let table = |kind, at| crate::UsedResource {
-            kind,
-            root: crate::RootType::Table,
-            table_offset_dwords: at,
-            lower_bound: 0,
-            stride: 4,
-            dwords: 4,
-            user_data: 4,
-            slot: 1,
-        };
-        let native = super::NativeProgram {
-            stage: super::HwStage::Cs,
-            wave64: false,
-            vgprs: 4,
-            layout: vec![
-                crate::RootParam { root: crate::RootType::Constants, table_offset_dwords: 0, sgprs: 4, base_register: 0, user_data: 0, slot: 0 },
-                crate::RootParam { root: crate::RootType::Table, table_offset_dwords: 0, sgprs: 1, base_register: 0, user_data: 4, slot: 1 },
-            ],
-            used: vec![table(crate::ResourceType::Cbv, 0), table(crate::ResourceType::Uav, 8)],
-            io: crate::native::StageIo::Cs(crate::native::ComputeIo { rsrc2: 5 << 1, threads: [1, 1, 1] }),
-            code: words.iter().flat_map(|w| w.to_le_bytes()).collect(),
-        };
-        super::shader::CONSTANTS_ZERO_CBV_HERE.set(Some(true));
-        super::shader::CONSTANTS_RAW_HERE.set(Some(false));
-        super::shader::RAW_VIEWS_HERE.set(Some(0));
-        let p = crate::ir::build(&native.code, native.wave64, native.vgprs).unwrap();
-        let res = crate::resource::track(&p, &native.layout, native.stage, None).unwrap();
-        let io = crate::io::raise(&p, &native).unwrap();
-        let st = crate::structure::structure(&p).unwrap();
-        let l = super::lower::lower(&super::lower::Parts {
-            native: &native,
-            p: &p,
-            st: &st,
-            io: &io,
-            res: &res,
-            inputs: Vec::new(),
-            outputs: Vec::new(),
-            prims: Vec::new(),
-            mesh_stride: 0,
-        })
-        .unwrap();
-        super::shader::CONSTANTS_ZERO_CBV_HERE.set(None);
-        super::shader::CONSTANTS_RAW_HERE.set(None);
-        super::shader::RAW_VIEWS_HERE.set(None);
-        assert!(l.root_srvs.contains(&super::SLOT_CBV_META), "root_srvs: {:?}", l.root_srvs);
-        let mut dxil = l.dxil;
-        if let Ok(mut v) = super::validator::Validator::load(super::validator::Validator::default_path().as_deref()) {
-            v.validate(&mut dxil).unwrap();
-        }
-        let _one = super::valu_tests::ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
-        // Build a shared buffer where the CBV starts at unaligned byte offset 12 (3 dwords in)
-        // and has size = 24 bytes (6 dwords), with decoy non-zero values before and after.
-        let mut shared: Vec<u32> = (0..32u32).map(|i| 0xA000_0000 | (i + 1)).collect();
-        shared[3..9].copy_from_slice(&[0x1111, 0x2222, 0x3333, 0x4444, 0x5555, 0x6666]);
-        // View heap layout for test:
-        //   slot 0: decoy CBV (never read!)
-        //   slot 1: RawUav(8) (shader output)
-        //   slot 2: CBV_BASE + 0 (null raw buffer)
-        //   slot 3: CBV_BASE + 1 (shared whole-buffer raw SRV!)
-        const CBV_BASE: u32 = 2;
-        let decoy = vec![0xDEAD_BEEFu32; 64];
-        let null_buf = vec![0u32; 4];
-        let views = vec![
-            super::host::View::Cbv(&decoy),
-            super::host::View::RawUav(8),
-            super::host::View::Buffer { data: &null_buf, stride: super::host::Stride::Raw },
-            super::host::View::Buffer { data: &shared, stride: super::host::Stride::Raw },
-        ];
-        // Metadata table `t252`: slot 0 => base_off=12, shadow_idx=1, size_dwords=6 (24 bytes).
-        let mut meta = vec![0u32; 16];
-        meta[0] = 12; // byte offset 12 (NOT 16-byte or 256-byte aligned!)
-        meta[1] = 1 | (6 << 12);
-        let cs = super::HostShader {
-            stage: super::HwStage::Cs,
-            dxil,
-            user_data: l.user_data.clone(),
-            samplers: Vec::new(),
-            static_samplers: Vec::new(),
-            root_cbvs: l.root_cbvs,
-            root_srvs: l.root_srvs,
-            root_uavs: l.root_uavs,
-            root_indexed_views: Vec::new(),
-        };
-        let mut ud = vec![0u32; cs.user_data_dwords().max(1) as usize];
-        for u in &cs.user_data {
-            ud[u.index as usize] = match u.root {
-                crate::RootType::Constants if u.dword == 0 => 8, // s0 = dynamic byte offset 8 -> dword 2 (0x3333)
-                crate::RootType::Table => 0,                     // table starts at slot 0
-                crate::RootType::Other(k) if k == super::USER_CBV_BASE => CBV_BASE,
-                _ => 0,
-            };
-        }
-        // Bytes 16..32 of a 24-byte CBV => dwords 4, 5 (0x5555, 0x6666), then OOB 0, 0;
-        // plus dynamic offset 8 => dword 2 (0x3333).
-        let want = [0x5555u32, 0x6666, 0, 0, 0x3333];
-        let mut ran = 0;
-        for (label, warp) in [("hardware", false), ("warp", true)] {
-            let Ok(host) = super::host::Host::new(warp) else {
-                eprintln!("no SM 6.6 {label} device; zero_cbv dispatch skipped");
-                continue;
-            };
-            let (root, pso) = host.compute_pipeline(&cs).unwrap_or_else(|e| panic!("{label}: compute_pipeline: {e}"));
-            let out = host
-                .dispatch(
-                    &root,
-                    &pso,
-                    &super::host::Dispatch {
-                        roots: vec![
-                            (0, super::host::Root::Constants(ud.clone())),
-                            (1, super::host::Root::View { srv: true, data: meta.clone() }),
-                        ],
-                        views: &views,
-                        samplers: &[],
-                        groups: [1, 1, 1],
-                    },
-                )
-                .unwrap_or_else(|e| panic!("{label}: dispatch: {e}"));
-            assert_eq!(&out[0][..5], &want, "{label}: zero-host CBV output mismatch: {:x?}", &out[0][..5]);
-            eprintln!("{label}: zero-host CBV PASS -> {:x?}", &out[0][..5]);
-            ran += 1;
-        }
-        assert!(ran > 0, "expected at least one SM 6.6 device (hardware or WARP) to execute zero-host CBV");
     }
 
     #[test]

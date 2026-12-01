@@ -75,22 +75,6 @@ pub const MEMORY_FAULTS: u32 = 4096;
 /// `RootType::Other` code of a user-data dword the host computes: the view
 /// heap slot of the memory copies' views ([`SLOT_MEMORY`]).
 pub const USER_MEMORY_BASE: u32 = 0x100;
-/// Root SRV `t<SLOT_CBV_META>` in [`ROOT_CBV_SPACE`] for zero-host CBV
-/// virtualization (`VICTORY_ZERO_CBV=1`): [`CBV_META_COUNT`] 8-byte records
-/// `[base_byte_offset, shadow_idx | (size_dwords << 12)]` indexed by the
-/// title's view-heap slot. Slot `0` in the whole-buffer shadow table at
-/// [`USER_CBV_BASE`] is a permanent null raw view, so zeroed entries read 0.
-pub const SLOT_CBV_META: u8 = 252;
-/// Entries in [`SLOT_CBV_META`]: covers every title and dynamic view slot.
-pub const CBV_META_COUNT: u32 = SLOT_STRIDES_COUNT;
-/// Total bytes of the [`SLOT_CBV_META`] metadata table (`16 MiB`).
-pub const CBV_META_BYTES: u32 = CBV_META_COUNT * 8;
-/// Whole-buffer raw SRV slots reserved per view heap starting at [`USER_CBV_BASE`].
-/// Slot `0` is a permanent null raw buffer view; `1..CBV_SHADOW_SLOTS` map host buffers.
-pub const CBV_SHADOW_SLOTS: u32 = 1 << 12;
-/// `RootType::Other` code of a user-data dword the host computes: the first
-/// view-heap slot of the whole-buffer raw SRV table used by [`SLOT_CBV_META`].
-pub const USER_CBV_BASE: u32 = 0x107;
 /// `RootType::Other` code of a user-data dword the host computes: the low
 /// 32 bits of the title address of the buffer view at dword `dword` of the
 /// descriptor table of root parameter `slot`; [`USER_VIEW_ADDRESS`] + 1:
@@ -213,8 +197,6 @@ pub fn set_raw_views(first: u32) {
 thread_local! {
     /// For a test's thread alone: [`constants_raw`].
     pub(crate) static CONSTANTS_RAW_HERE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
-    /// For a test's thread alone: [`constants_zero_cbv`].
-    pub(crate) static CONSTANTS_ZERO_CBV_HERE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 
 /// Renderer port 5 (`VICTORY_PORT_CBV=1`; off by default): constant buffers are read as raw
@@ -230,21 +212,6 @@ pub fn constants_raw() -> bool {
     }
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var("VICTORY_PORT_CBV").is_ok_and(|v| v.trim() == "1"))
-}
-
-/// Zero-host Scarlett V# CBV virtualization (`VICTORY_ZERO_CBV=1`; off by default):
-/// table/heap constant buffers resolve `(shadow_slot, base_byte_offset, size_dwords)` on the
-/// GPU through [`SLOT_CBV_META`] (`t252`) and read directly from persistent whole-buffer raw
-/// SRVs at [`USER_CBV_BASE`] in `ResourceDescriptorHeap` with exact branchless OOB zero-clamping.
-/// Eliminates per-draw CBV snapshots, `CopyDescriptors`, `CreateConstantBufferView`,
-/// `CreateShaderResourceView`, and CPU constant-buffer copies. Part of the translation key.
-pub fn constants_zero_cbv() -> bool {
-    #[cfg(test)]
-    if let Some(on) = CONSTANTS_ZERO_CBV_HERE.get() {
-        return on;
-    }
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("VICTORY_ZERO_CBV").is_ok_and(|v| v.trim() == "1"))
 }
 
 /// See [`RAW_VIEWS`]: where shaders translated now read the buffers they pick (0: in place).

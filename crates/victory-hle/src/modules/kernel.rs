@@ -434,358 +434,184 @@ pub extern "system" fn SetThreadPriority(thread: *mut c_void, priority: i32) -> 
     unsafe { windows_sys::Win32::System::Threading::SetThreadPriority(thread, priority) }
 }
 
-/// Win32 `GROUP_AFFINITY` (`winnt.h`, 16 bytes on x64).
 #[repr(C)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[derive(Clone, Copy, Default)]
 pub struct GroupAffinity {
     pub mask: usize,
     pub group: u16,
     pub reserved: [u16; 3],
 }
 
-/// Win32 `PROCESSOR_NUMBER` (`winnt.h`, 4 bytes).
 #[repr(C)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[derive(Clone, Copy, Default)]
 pub struct ProcessorNumber {
     pub group: u16,
     pub number: u8,
     pub reserved: u8,
 }
 
-const _: () = assert!(size_of::<GroupAffinity>() == 16);
-const _: () = assert!(std::mem::offset_of!(GroupAffinity, mask) == 0);
-const _: () = assert!(std::mem::offset_of!(GroupAffinity, group) == 8);
-const _: () = assert!(std::mem::offset_of!(GroupAffinity, reserved) == 10);
-const _: () = assert!(size_of::<ProcessorNumber>() == 4);
-
-const ERROR_INVALID_HANDLE: u32 = 6;
-const ERROR_INVALID_PARAMETER: u32 = 87;
-/// `SetThreadIdealProcessor` sentinel that queries the current ideal processor.
-const MAXIMUM_PROCESSORS: u32 = 64;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum TitleAffinityMode {
-    /// Shadow the title's console masks and steer each title thread onto a
-    /// distinct primary physical core (bypassing SMT siblings) via soft CPU
-    /// sets + ideal processor hints.
-    Physical,
-    /// Shadow the title's masks/ideal processors without touching host placement.
-    Ignore,
-    /// Forward affinity and ideal-processor calls directly to Windows.
-    Passthrough,
-}
-
-fn parse_title_affinity(raw: Option<&str>) -> TitleAffinityMode {
-    match raw.map(str::trim) {
-        Some(v) if v.eq_ignore_ascii_case("passthrough") || v == "0" => {
-            TitleAffinityMode::Passthrough
-        }
-        Some(v) if v.eq_ignore_ascii_case("ignore") => TitleAffinityMode::Ignore,
-        _ => TitleAffinityMode::Physical,
-    }
-}
-
-/// Title thread affinity policy (`VICTORY_TITLE_AFFINITY=physical|ignore|passthrough`,
-/// default `physical`): console titles pin threads to sequential console core
-/// numbers `0..6`, which on 6C/12T and 8C/16T Windows CPUs lands pairs of busy
-/// threads on SMT siblings of the same physical core while other cores idle.
-/// In `physical` mode, requested masks/ideals are shadowed for readback while
-/// each thread is softly steered onto its own primary physical core.
-fn title_affinity_mode() -> TitleAffinityMode {
-    static MODE: std::sync::OnceLock<TitleAffinityMode> = std::sync::OnceLock::new();
-    *MODE.get_or_init(|| {
-        let mode = parse_title_affinity(std::env::var("VICTORY_TITLE_AFFINITY").ok().as_deref());
-        tracing::info!(?mode, "title thread affinity policy (VICTORY_TITLE_AFFINITY)");
-        mode
+fn stage3_unpin_affinity() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        std::env::var_os("VICTORY_STAGE3_UNPIN_AFFINITY").is_some_and(|v| v == "1")
+            || std::env::var("VICTORY_TITLE_AFFINITY")
+                .ok()
+                .is_some_and(|v| v.trim().eq_ignore_ascii_case("ignore"))
     })
 }
 
-#[derive(Clone, Copy, Default)]
-struct ShadowPlacement {
-    affinity: Option<GroupAffinity>,
-    ideal: Option<u8>,
-    physical_slot: Option<usize>,
+static UNPINNED_CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// Remembered `(affinity_mask, group, ideal_processor)` per OS thread ID so title
+/// queries/updates get exact console-compatible return values while leaving OS
+/// thread affinity untouched (preserving `SetProcessDefaultCpuSets` / `VICTORY_LANE_CORE`).
+static VIRTUAL_AFFINITY: std::sync::OnceLock<
+    std::sync::Mutex<std::collections::HashMap<u32, (usize, u16, u32)>>,
+> = std::sync::OnceLock::new();
+
+fn virtual_affinity_map() -> &'static std::sync::Mutex<std::collections::HashMap<u32, (usize, u16, u32)>> {
+    VIRTUAL_AFFINITY.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
 }
 
-fn shadow_affinity() -> &'static std::sync::Mutex<std::collections::HashMap<u64, ShadowPlacement>> {
-    static SHADOW: std::sync::OnceLock<
-        std::sync::Mutex<std::collections::HashMap<u64, ShadowPlacement>>,
-    > = std::sync::OnceLock::new();
-    SHADOW.get_or_init(Default::default)
+#[cfg(windows)]
+fn target_thread_id(thread: *mut c_void) -> u32 {
+    // SAFETY: queries thread ID for a handle/pseudo-handle; returns 0 if invalid.
+    unsafe { windows_sys::Win32::System::Threading::GetThreadId(thread) }
 }
 
-fn current_or_real_affinity(
-    map: &std::collections::HashMap<u64, ShadowPlacement>,
-    key: u64,
-    thread: *mut c_void,
-) -> GroupAffinity {
-    if let Some(saved) = map.get(&key).and_then(|s| s.affinity) {
-        return saved;
-    }
-    let mut real = GroupAffinity::default();
-    if host::get_thread_group_affinity(thread, &mut real) != 0 && real.mask != 0 {
-        return real;
-    }
-    GroupAffinity {
-        mask: host::process_affinity_mask(),
-        group: 0,
-        reserved: [0; 3],
-    }
+#[cfg(not(windows))]
+fn target_thread_id(_thread: *mut c_void) -> u32 {
+    0
 }
 
-fn current_or_real_ideal(
-    map: &std::collections::HashMap<u64, ShadowPlacement>,
-    key: u64,
-    thread: *mut c_void,
-) -> u8 {
-    if let Some(saved) = map.get(&key).and_then(|s| s.ideal) {
-        return saved;
+/// Stage 3.6 (`VICTORY_STAGE3_UNPIN_AFFINITY=1` / `VICTORY_TITLE_AFFINITY=ignore`):
+/// Xbox Scarlett titles hard-pin 8 worker threads across console CPUs `0..7`,
+/// which on a 6C/12T Zen 3 host piles heavy threads onto SMT siblings while
+/// leaving other cores underused, and explicit `SetThreadAffinityMask` syscalls
+/// would also override `SetProcessDefaultCpuSets` (`VICTORY_LANE_CORE=1`).
+/// Virtualize title affinity in user space so the Windows scheduler spreads
+/// title threads across all allowed cores without invading `victory-submit`'s core.
+pub extern "system" fn SetThreadAffinityMask(thread: *mut c_void, mask: usize) -> usize {
+    if !stage3_unpin_affinity() {
+        return host::set_thread_affinity_mask(thread, mask);
     }
-    host::get_thread_ideal_processor(thread).unwrap_or(0)
-}
-
-/// Picks a physical-core slot index for a title thread: single-bit console
-/// masks (`1 << k`) or explicit ideal processors (`k`) map directly to
-/// `k % core_count`, while multi-core masks take the next round-robin physical
-/// core (or reuse the thread's already-assigned slot).
-fn pick_physical_slot(
-    existing: Option<usize>,
-    hint: Option<usize>,
-    core_count: usize,
-    next_rr: &std::sync::atomic::AtomicUsize,
-) -> usize {
-    if core_count == 0 {
+    if mask == 0 {
         return 0;
     }
-    if let Some(h) = hint {
-        return h % core_count;
+    let tid = target_thread_id(thread);
+    if tid == 0 {
+        return host::set_thread_affinity_mask(thread, mask);
     }
-    if let Some(prev) = existing {
-        return prev % core_count;
+    let default_mask = host::process_affinity_mask().unwrap_or(0xFF);
+    let prev = {
+        let mut map = virtual_affinity_map().lock().unwrap_or_else(|e| e.into_inner());
+        let entry = map.entry(tid).or_insert((default_mask, 0, 0));
+        std::mem::replace(&mut entry.0, mask)
+    };
+    let n = UNPINNED_CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    if n < 16 {
+        tracing::info!(
+            tid,
+            asked_mask = format_args!("{mask:#x}"),
+            prev_mask = format_args!("{prev:#x}"),
+            "Stage 3.6: virtualized SetThreadAffinityMask (OS affinity left free)"
+        );
     }
-    next_rr.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % core_count
-}
-
-fn single_core_hint(mask: usize) -> Option<usize> {
-    (mask.count_ones() == 1).then(|| mask.trailing_zeros() as usize)
-}
-
-/// Applies soft physical-core placement to `thread` (never hard affinity):
-/// sets the thread's ideal processor to a distinct physical core, and on >= 8
-/// physical-core CPUs also restricts preferred CPU sets to primary SMT threads
-/// (on 6-core / 12-thread CPUs, confining ~24 title threads to 6 logical
-/// processors starves SMT under heavy `VICTORY_THIN` + DirectStorage load).
-fn steer_thread_physical(thread: *mut c_void, slot: usize) {
-    #[cfg(windows)]
-    {
-        let cores = victory_gpu::cores::title_physical_cores();
-        if cores.len() < 2 {
-            return;
-        }
-        let (_, lp) = cores[slot % cores.len()];
-        if cores.len() >= 8 {
-            let set_ids: Vec<u32> = cores.iter().map(|&(id, _)| id).collect();
-            host::set_thread_selected_cpu_sets(thread, &set_ids);
-        }
-        let ideal = ProcessorNumber {
-            group: 0,
-            number: lp,
-            reserved: 0,
-        };
-        host::set_thread_ideal_processor_ex(thread, &ideal, std::ptr::null_mut());
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = (thread, slot);
-    }
-}
-
-fn assign_physical_slot(
-    entry: &mut ShadowPlacement,
-    hint: Option<usize>,
-    thread: *mut c_void,
-) {
-    if title_affinity_mode() != TitleAffinityMode::Physical {
-        return;
-    }
-    #[cfg(windows)]
-    let core_count = victory_gpu::cores::title_physical_cores().len();
-    #[cfg(not(windows))]
-    let core_count = 0usize;
-    if core_count < 2 {
-        return;
-    }
-    static NEXT_PHYSICAL_SLOT: std::sync::atomic::AtomicUsize =
-        std::sync::atomic::AtomicUsize::new(0);
-    let slot = pick_physical_slot(entry.physical_slot, hint, core_count, &NEXT_PHYSICAL_SLOT);
-    entry.physical_slot = Some(slot);
-    steer_thread_physical(thread, slot);
+    prev.max(1)
 }
 
 pub extern "system" fn SetThreadGroupAffinity(
     thread: *mut c_void,
-    group_affinity: *const GroupAffinity,
-    previous_group_affinity: *mut GroupAffinity,
+    affinity: *const GroupAffinity,
+    previous: *mut GroupAffinity,
 ) -> i32 {
-    if title_affinity_mode() == TitleAffinityMode::Passthrough {
-        return host::set_thread_group_affinity(thread, group_affinity, previous_group_affinity);
+    if !stage3_unpin_affinity() || affinity.is_null() {
+        return host::set_thread_group_affinity(thread, affinity, previous);
     }
-    if group_affinity.is_null() {
-        host::set_last_error(ERROR_INVALID_PARAMETER);
+    let tid = target_thread_id(thread);
+    if tid == 0 {
+        return host::set_thread_group_affinity(thread, affinity, previous);
+    }
+    // SAFETY: `affinity` is non-null from title code.
+    let asked = unsafe { *affinity };
+    if asked.mask == 0 {
         return 0;
     }
-    // SAFETY: checked non-null; caller passes a valid `GROUP_AFFINITY`.
-    let asked = unsafe { *group_affinity };
-    if asked.mask == 0 || asked.reserved != [0; 3] {
-        host::set_last_error(ERROR_INVALID_PARAMETER);
-        return 0;
-    }
-    let Some(key) = host::thread_key(thread) else {
-        host::set_last_error(ERROR_INVALID_HANDLE);
-        return 0;
+    let default_mask = host::process_affinity_mask().unwrap_or(0xFF);
+    let (prev_mask, prev_group) = {
+        let mut map = virtual_affinity_map().lock().unwrap_or_else(|e| e.into_inner());
+        let entry = map.entry(tid).or_insert((default_mask, 0, 0));
+        let old = (entry.0, entry.1);
+        entry.0 = asked.mask;
+        entry.1 = asked.group;
+        old
     };
-    let prev = {
-        let mut map = shadow_affinity().lock().unwrap_or_else(|e| e.into_inner());
-        let prev = current_or_real_affinity(&map, key, thread);
-        let entry = map.entry(key).or_default();
-        entry.affinity = Some(asked);
-        assign_physical_slot(entry, single_core_hint(asked.mask), thread);
-        prev
-    };
-    if !previous_group_affinity.is_null() {
-        // SAFETY: optional output parameter checked non-null.
-        unsafe { previous_group_affinity.write(prev) };
+    if !previous.is_null() {
+        // SAFETY: caller-provided out pointer.
+        unsafe {
+            *previous = GroupAffinity {
+                mask: prev_mask.max(1),
+                group: prev_group,
+                reserved: [0; 3],
+            };
+        }
+    }
+    let n = UNPINNED_CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    if n < 16 {
+        tracing::info!(
+            tid,
+            asked_mask = format_args!("{:#x}", asked.mask),
+            group = asked.group,
+            "Stage 3.6: virtualized SetThreadGroupAffinity (OS affinity left free)"
+        );
     }
     1
 }
 
-pub extern "system" fn GetThreadGroupAffinity(
-    thread: *mut c_void,
-    group_affinity: *mut GroupAffinity,
-) -> i32 {
-    if group_affinity.is_null() {
-        host::set_last_error(ERROR_INVALID_PARAMETER);
-        return 0;
+pub extern "system" fn SetThreadIdealProcessor(thread: *mut c_void, ideal: u32) -> u32 {
+    if !stage3_unpin_affinity() || ideal >= 64 {
+        return host::set_thread_ideal_processor(thread, ideal);
     }
-    if title_affinity_mode() == TitleAffinityMode::Passthrough {
-        return host::get_thread_group_affinity(thread, group_affinity);
+    let tid = target_thread_id(thread);
+    if tid == 0 {
+        return host::set_thread_ideal_processor(thread, ideal);
     }
-    if let Some(key) = host::thread_key(thread)
-        && let Some(saved) = shadow_affinity()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(&key)
-            .and_then(|s| s.affinity)
-    {
-        // SAFETY: checked non-null.
-        unsafe { group_affinity.write(saved) };
-        return 1;
-    }
-    host::get_thread_group_affinity(thread, group_affinity)
-}
-
-pub extern "system" fn SetThreadAffinityMask(
-    thread: *mut c_void,
-    thread_affinity_mask: usize,
-) -> usize {
-    if title_affinity_mode() == TitleAffinityMode::Passthrough {
-        return host::set_thread_affinity_mask(thread, thread_affinity_mask);
-    }
-    if thread_affinity_mask == 0 {
-        host::set_last_error(ERROR_INVALID_PARAMETER);
-        return 0;
-    }
-    let Some(key) = host::thread_key(thread) else {
-        host::set_last_error(ERROR_INVALID_HANDLE);
-        return 0;
-    };
-    let mut map = shadow_affinity().lock().unwrap_or_else(|e| e.into_inner());
-    let prev = current_or_real_affinity(&map, key, thread);
-    let prev_mask = if prev.mask != 0 {
-        prev.mask
-    } else {
-        host::process_affinity_mask()
-    };
-    let entry = map.entry(key).or_default();
-    entry.affinity = Some(GroupAffinity {
-        mask: thread_affinity_mask,
-        group: prev.group,
-        reserved: [0; 3],
-    });
-    assign_physical_slot(entry, single_core_hint(thread_affinity_mask), thread);
-    prev_mask
-}
-
-pub extern "system" fn SetThreadIdealProcessor(thread: *mut c_void, ideal_processor: u32) -> u32 {
-    if title_affinity_mode() == TitleAffinityMode::Passthrough {
-        return host::set_thread_ideal_processor(thread, ideal_processor);
-    }
-    let Some(key) = host::thread_key(thread) else {
-        host::set_last_error(ERROR_INVALID_HANDLE);
-        return u32::MAX;
-    };
-    if ideal_processor == MAXIMUM_PROCESSORS {
-        let map = shadow_affinity().lock().unwrap_or_else(|e| e.into_inner());
-        return u32::from(current_or_real_ideal(&map, key, thread));
-    }
-    if ideal_processor > MAXIMUM_PROCESSORS {
-        host::set_last_error(ERROR_INVALID_PARAMETER);
-        return u32::MAX;
-    }
-    let mut map = shadow_affinity().lock().unwrap_or_else(|e| e.into_inner());
-    let prev = current_or_real_ideal(&map, key, thread);
-    let entry = map.entry(key).or_default();
-    entry.ideal = Some(ideal_processor as u8);
-    assign_physical_slot(entry, Some(ideal_processor as usize), thread);
-    u32::from(prev)
+    let default_mask = host::process_affinity_mask().unwrap_or(0xFF);
+    let mut map = virtual_affinity_map().lock().unwrap_or_else(|e| e.into_inner());
+    let entry = map.entry(tid).or_insert((default_mask, 0, 0));
+    std::mem::replace(&mut entry.2, ideal)
 }
 
 pub extern "system" fn SetThreadIdealProcessorEx(
     thread: *mut c_void,
-    ideal_processor: *const ProcessorNumber,
-    previous_ideal_processor: *mut ProcessorNumber,
+    ideal: *const ProcessorNumber,
+    previous: *mut ProcessorNumber,
 ) -> i32 {
-    if title_affinity_mode() == TitleAffinityMode::Passthrough {
-        return host::set_thread_ideal_processor_ex(
-            thread,
-            ideal_processor,
-            previous_ideal_processor,
-        );
+    if !stage3_unpin_affinity() || ideal.is_null() {
+        return host::set_thread_ideal_processor_ex(thread, ideal, previous);
     }
-    if ideal_processor.is_null() {
-        host::set_last_error(ERROR_INVALID_PARAMETER);
-        return 0;
+    let tid = target_thread_id(thread);
+    if tid == 0 {
+        return host::set_thread_ideal_processor_ex(thread, ideal, previous);
     }
-    // SAFETY: checked non-null; caller passes a valid `PROCESSOR_NUMBER`.
-    let asked = unsafe { *ideal_processor };
-    if asked.group != 0 || u32::from(asked.number) >= MAXIMUM_PROCESSORS {
-        return host::set_thread_ideal_processor_ex(
-            thread,
-            ideal_processor,
-            previous_ideal_processor,
-        );
-    }
-    let Some(key) = host::thread_key(thread) else {
-        host::set_last_error(ERROR_INVALID_HANDLE);
-        return 0;
+    // SAFETY: `ideal` is non-null from title code.
+    let asked = unsafe { *ideal };
+    let default_mask = host::process_affinity_mask().unwrap_or(0xFF);
+    let (prev_group, prev_num) = {
+        let mut map = virtual_affinity_map().lock().unwrap_or_else(|e| e.into_inner());
+        let entry = map.entry(tid).or_insert((default_mask, 0, 0));
+        let old = (entry.1, entry.2 as u8);
+        entry.2 = u32::from(asked.number);
+        old
     };
-    let prev = {
-        let mut map = shadow_affinity().lock().unwrap_or_else(|e| e.into_inner());
-        let prev = current_or_real_ideal(&map, key, thread);
-        let entry = map.entry(key).or_default();
-        entry.ideal = Some(asked.number);
-        assign_physical_slot(entry, Some(usize::from(asked.number)), thread);
-        prev
-    };
-    if !previous_ideal_processor.is_null() {
-        // SAFETY: optional output parameter checked non-null.
+    if !previous.is_null() {
+        // SAFETY: caller-provided out pointer.
         unsafe {
-            previous_ideal_processor.write(ProcessorNumber {
-                group: 0,
-                number: prev,
+            *previous = ProcessorNumber {
+                group: prev_group,
+                number: prev_num,
                 reserved: 0,
-            })
-        };
+            };
+        }
     }
     1
 }
@@ -826,9 +652,8 @@ pub(crate) fn module() -> HleModule {
             hle_export!(TerminateProcess),
             hle_export!(SetUnhandledExceptionFilter),
             hle_export!(SetThreadPriority),
-            hle_export!(SetThreadGroupAffinity),
-            hle_export!(GetThreadGroupAffinity),
             hle_export!(SetThreadAffinityMask),
+            hle_export!(SetThreadGroupAffinity),
             hle_export!(SetThreadIdealProcessor),
             hle_export!(SetThreadIdealProcessorEx),
         ],
@@ -956,122 +781,41 @@ mod host {
         victory_loader::note_title_output(line);
     }
 
-    pub(super) fn thread_key(thread: *mut c_void) -> Option<u64> {
-        use windows_sys::Win32::System::Threading::{
-            GetCurrentThread, GetCurrentThreadId, GetThreadId,
-        };
-        if thread.is_null() {
-            return None;
-        }
-        // SAFETY: `GetThreadId` accepts real and pseudo thread handles.
-        let tid = unsafe { GetThreadId(thread) };
-        if tid != 0 {
-            return Some(u64::from(tid));
-        }
-        // SAFETY: plain current-thread queries.
-        if thread == unsafe { GetCurrentThread() } {
-            return Some(u64::from(unsafe { GetCurrentThreadId() }));
-        }
-        Some((1u64 << 63) | (thread as usize as u64))
+    pub(super) fn process_affinity_mask() -> Option<usize> {
+        use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessAffinityMask};
+        let mut proc_mask = 0usize;
+        let mut sys_mask = 0usize;
+        // SAFETY: valid pseudo-handle and out pointers.
+        let ok = unsafe { GetProcessAffinityMask(GetCurrentProcess(), &mut proc_mask, &mut sys_mask) };
+        (ok != 0 && proc_mask != 0).then_some(proc_mask)
     }
 
-    pub(super) fn process_affinity_mask() -> usize {
-        type FnGetProcessAffinityMask =
-            unsafe extern "system" fn(*mut c_void, *mut usize, *mut usize) -> i32;
-        static FUNC: std::sync::OnceLock<Option<FnGetProcessAffinityMask>> =
-            std::sync::OnceLock::new();
-        let f = *FUNC.get_or_init(|| {
-            crate::host::function("kernel32.dll", "GetProcessAffinityMask").map(|a| {
-                // SAFETY: exact Win32 `GetProcessAffinityMask` signature from System32 `kernel32.dll`.
-                unsafe { std::mem::transmute::<usize, FnGetProcessAffinityMask>(a) }
-            })
-        });
-        let (mut proc_mask, mut sys_mask) = (0usize, 0usize);
-        if let Some(f) = f {
-            // SAFETY: valid process pseudo-handle and output pointers.
-            let ok = unsafe {
-                f(
-                    windows_sys::Win32::System::Threading::GetCurrentProcess(),
-                    &mut proc_mask,
-                    &mut sys_mask,
-                )
-            };
-            if ok != 0 && proc_mask != 0 {
-                return proc_mask;
-            }
-        }
-        1
+    pub(super) fn set_thread_affinity_mask(thread: *mut c_void, mask: usize) -> usize {
+        // SAFETY: forwarding to host API.
+        unsafe { windows_sys::Win32::System::Threading::SetThreadAffinityMask(thread, mask) }
     }
 
     pub(super) fn set_thread_group_affinity(
         thread: *mut c_void,
-        group_affinity: *const super::GroupAffinity,
-        previous_group_affinity: *mut super::GroupAffinity,
+        affinity: *const super::GroupAffinity,
+        previous: *mut super::GroupAffinity,
     ) -> i32 {
-        type FnSet = unsafe extern "system" fn(
-            *mut c_void,
-            *const super::GroupAffinity,
-            *mut super::GroupAffinity,
-        ) -> i32;
-        static FUNC: std::sync::OnceLock<Option<FnSet>> = std::sync::OnceLock::new();
-        let Some(f) = *FUNC.get_or_init(|| {
-            crate::host::function("kernel32.dll", "SetThreadGroupAffinity").map(|a| {
-                // SAFETY: exact Win32 `SetThreadGroupAffinity` signature from System32 `kernel32.dll`.
-                unsafe { std::mem::transmute::<usize, FnSet>(a) }
-            })
-        }) else {
-            return 0;
-        };
-        // SAFETY: forwarding caller arguments to host `SetThreadGroupAffinity`.
-        unsafe { f(thread, group_affinity, previous_group_affinity) }
-    }
-
-    pub(super) fn get_thread_group_affinity(
-        thread: *mut c_void,
-        group_affinity: *mut super::GroupAffinity,
-    ) -> i32 {
-        type FnGet = unsafe extern "system" fn(*mut c_void, *mut super::GroupAffinity) -> i32;
-        static FUNC: std::sync::OnceLock<Option<FnGet>> = std::sync::OnceLock::new();
-        let Some(f) = *FUNC.get_or_init(|| {
-            crate::host::function("kernel32.dll", "GetThreadGroupAffinity").map(|a| {
-                // SAFETY: exact Win32 `GetThreadGroupAffinity` signature from System32 `kernel32.dll`.
-                unsafe { std::mem::transmute::<usize, FnGet>(a) }
-            })
-        }) else {
-            return 0;
-        };
-        // SAFETY: forwarding caller arguments to host `GetThreadGroupAffinity`.
-        unsafe { f(thread, group_affinity) }
-    }
-
-    pub(super) fn set_thread_affinity_mask(thread: *mut c_void, mask: usize) -> usize {
-        type FnSetMask = unsafe extern "system" fn(*mut c_void, usize) -> usize;
-        static FUNC: std::sync::OnceLock<Option<FnSetMask>> = std::sync::OnceLock::new();
-        let Some(f) = *FUNC.get_or_init(|| {
-            crate::host::function("kernel32.dll", "SetThreadAffinityMask").map(|a| {
-                // SAFETY: exact Win32 `SetThreadAffinityMask` signature from System32 `kernel32.dll`.
-                unsafe { std::mem::transmute::<usize, FnSetMask>(a) }
-            })
-        }) else {
-            return 0;
-        };
-        // SAFETY: forwarding caller arguments to host `SetThreadAffinityMask`.
-        unsafe { f(thread, mask) }
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            #[link_name = "SetThreadGroupAffinity"]
+            fn k32_SetThreadGroupAffinity(
+                hThread: *mut c_void,
+                GroupAffinity: *const super::GroupAffinity,
+                PreviousGroupAffinity: *mut super::GroupAffinity,
+            ) -> i32;
+        }
+        // SAFETY: `GroupAffinity` matches `GROUP_AFFINITY` ABI (`repr(C)`).
+        unsafe { k32_SetThreadGroupAffinity(thread, affinity, previous) }
     }
 
     pub(super) fn set_thread_ideal_processor(thread: *mut c_void, ideal: u32) -> u32 {
-        type FnSetIdeal = unsafe extern "system" fn(*mut c_void, u32) -> u32;
-        static FUNC: std::sync::OnceLock<Option<FnSetIdeal>> = std::sync::OnceLock::new();
-        let Some(f) = *FUNC.get_or_init(|| {
-            crate::host::function("kernel32.dll", "SetThreadIdealProcessor").map(|a| {
-                // SAFETY: exact Win32 `SetThreadIdealProcessor` signature from System32 `kernel32.dll`.
-                unsafe { std::mem::transmute::<usize, FnSetIdeal>(a) }
-            })
-        }) else {
-            return u32::MAX;
-        };
-        // SAFETY: forwarding caller arguments to host `SetThreadIdealProcessor`.
-        unsafe { f(thread, ideal) }
+        // SAFETY: forwarding to host API.
+        unsafe { windows_sys::Win32::System::Threading::SetThreadIdealProcessor(thread, ideal) }
     }
 
     pub(super) fn set_thread_ideal_processor_ex(
@@ -1079,50 +823,13 @@ mod host {
         ideal: *const super::ProcessorNumber,
         previous: *mut super::ProcessorNumber,
     ) -> i32 {
-        type FnSetIdealEx = unsafe extern "system" fn(
-            *mut c_void,
-            *const super::ProcessorNumber,
-            *mut super::ProcessorNumber,
-        ) -> i32;
-        static FUNC: std::sync::OnceLock<Option<FnSetIdealEx>> = std::sync::OnceLock::new();
-        let Some(f) = *FUNC.get_or_init(|| {
-            crate::host::function("kernel32.dll", "SetThreadIdealProcessorEx").map(|a| {
-                // SAFETY: exact Win32 `SetThreadIdealProcessorEx` signature from System32 `kernel32.dll`.
-                unsafe { std::mem::transmute::<usize, FnSetIdealEx>(a) }
-            })
-        }) else {
-            return 0;
-        };
-        // SAFETY: forwarding caller arguments to host `SetThreadIdealProcessorEx`.
-        unsafe { f(thread, ideal, previous) }
-    }
-
-    pub(super) fn get_thread_ideal_processor(thread: *mut c_void) -> Option<u8> {
-        type FnGetIdealEx =
-            unsafe extern "system" fn(*mut c_void, *mut super::ProcessorNumber) -> i32;
-        static FUNC: std::sync::OnceLock<Option<FnGetIdealEx>> = std::sync::OnceLock::new();
-        let f = (*FUNC.get_or_init(|| {
-            crate::host::function("kernel32.dll", "GetThreadIdealProcessorEx").map(|a| {
-                // SAFETY: exact Win32 `GetThreadIdealProcessorEx` signature from System32 `kernel32.dll`.
-                unsafe { std::mem::transmute::<usize, FnGetIdealEx>(a) }
-            })
-        }))?;
-        let mut out = super::ProcessorNumber::default();
-        // SAFETY: querying thread's current ideal processor into stack `out`.
-        (unsafe { f(thread, &mut out) } != 0).then_some(out.number)
-    }
-
-    pub(super) fn set_thread_selected_cpu_sets(thread: *mut c_void, sets: &[u32]) {
-        if sets.is_empty() {
-            return;
-        }
-        // SAFETY: `sets` is a valid slice of group-0 CPU set IDs from the OS.
+        // SAFETY: `ProcessorNumber` matches `PROCESSOR_NUMBER` ABI (`repr(C)`).
         unsafe {
-            windows_sys::Win32::System::Threading::SetThreadSelectedCpuSets(
+            windows_sys::Win32::System::Threading::SetThreadIdealProcessorEx(
                 thread,
-                sets.as_ptr(),
-                sets.len() as u32,
-            );
+                ideal.cast(),
+                previous.cast(),
+            )
         }
     }
 
@@ -1205,49 +912,6 @@ mod host {
     pub(super) fn report_unhandled(_: *const c_void) {}
 
     pub(super) fn note_title_output(_: &str) {}
-
-    pub(super) fn thread_key(thread: *mut c_void) -> Option<u64> {
-        (!thread.is_null()).then_some(thread as usize as u64)
-    }
-
-    pub(super) fn process_affinity_mask() -> usize {
-        1
-    }
-
-    pub(super) fn set_thread_group_affinity(
-        _: *mut c_void,
-        _: *const super::GroupAffinity,
-        _: *mut super::GroupAffinity,
-    ) -> i32 {
-        0
-    }
-
-    pub(super) fn get_thread_group_affinity(
-        _: *mut c_void,
-        _: *mut super::GroupAffinity,
-    ) -> i32 {
-        0
-    }
-
-    pub(super) fn set_thread_affinity_mask(_: *mut c_void, _: usize) -> usize {
-        0
-    }
-
-    pub(super) fn set_thread_ideal_processor(_: *mut c_void, _: u32) -> u32 {
-        u32::MAX
-    }
-
-    pub(super) fn set_thread_ideal_processor_ex(
-        _: *mut c_void,
-        _: *const super::ProcessorNumber,
-        _: *mut super::ProcessorNumber,
-    ) -> i32 {
-        0
-    }
-
-    pub(super) fn get_thread_ideal_processor(_: *mut c_void) -> Option<u8> {
-        None
-    }
 
     pub(super) fn callers() -> String {
         String::new()
@@ -1405,148 +1069,5 @@ mod tests {
             let last = unsafe { windows_sys::Win32::Foundation::GetLastError() };
             assert_eq!(last, ERROR_INSUFFICIENT_BUFFER);
         }
-    }
-
-    #[test]
-    fn title_affinity_hook_shadows_masks_and_steers_physical_cores() {
-        assert_eq!(parse_title_affinity(None), TitleAffinityMode::Physical);
-        assert_eq!(
-            parse_title_affinity(Some("physical")),
-            TitleAffinityMode::Physical
-        );
-        assert_eq!(
-            parse_title_affinity(Some("spread")),
-            TitleAffinityMode::Physical
-        );
-        assert_eq!(
-            parse_title_affinity(Some("ignore")),
-            TitleAffinityMode::Ignore
-        );
-        assert_eq!(
-            parse_title_affinity(Some("passthrough")),
-            TitleAffinityMode::Passthrough
-        );
-        assert_eq!(
-            parse_title_affinity(Some("PASSTHROUGH")),
-            TitleAffinityMode::Passthrough
-        );
-        assert_eq!(
-            parse_title_affinity(Some("0")),
-            TitleAffinityMode::Passthrough
-        );
-
-        // Distinct console cores 0..6 map onto distinct physical slots 0..6.
-        let rr = std::sync::atomic::AtomicUsize::new(0);
-        for k in 0..6usize {
-            assert_eq!(pick_physical_slot(None, single_core_hint(1 << k), 6, &rr), k);
-        }
-        // Broad masks spread round-robin across physical cores and stay sticky per thread.
-        let s0 = pick_physical_slot(None, single_core_hint(0x3f), 6, &rr);
-        let s1 = pick_physical_slot(None, single_core_hint(0x3f), 6, &rr);
-        assert_ne!(s0, s1);
-        assert_eq!(pick_physical_slot(Some(s0), single_core_hint(0x3f), 6, &rr), s0);
-
-        // Verify API-set resolution catches processtopology and processthreads imports.
-        for dll in [
-            "kernel32.dll",
-            "kernelbase.dll",
-            "api-ms-win-core-processtopology-l1-1-0.dll",
-            "api-ms-win-core-processthreads-l1-1-0.dll",
-        ] {
-            assert_eq!(
-                registry::lookup(dll, "SetThreadGroupAffinity"),
-                Some(SetThreadGroupAffinity as *const () as usize)
-            );
-            assert_eq!(
-                registry::lookup(dll, "GetThreadGroupAffinity"),
-                Some(GetThreadGroupAffinity as *const () as usize)
-            );
-            assert_eq!(
-                registry::lookup(dll, "SetThreadAffinityMask"),
-                Some(SetThreadAffinityMask as *const () as usize)
-            );
-            assert_eq!(
-                registry::lookup(dll, "SetThreadIdealProcessor"),
-                Some(SetThreadIdealProcessor as *const () as usize)
-            );
-            assert_eq!(
-                registry::lookup(dll, "SetThreadIdealProcessorEx"),
-                Some(SetThreadIdealProcessorEx as *const () as usize)
-            );
-        }
-
-        #[cfg(windows)]
-        std::thread::spawn(|| {
-            use windows_sys::Win32::System::Threading::GetCurrentThread;
-            // SAFETY: plain pseudo-handle query.
-            let thread = unsafe { GetCurrentThread() };
-            let mut real_before = GroupAffinity::default();
-            assert_ne!(host::get_thread_group_affinity(thread, &mut real_before), 0);
-
-            // Reject invalid mask (0) and non-zero reserved words.
-            let bad_zero = GroupAffinity {
-                mask: 0,
-                group: 0,
-                reserved: [0; 3],
-            };
-            assert_eq!(
-                SetThreadGroupAffinity(thread, &bad_zero, std::ptr::null_mut()),
-                0
-            );
-            let bad_res = GroupAffinity {
-                mask: 1,
-                group: 0,
-                reserved: [1, 0, 0],
-            };
-            assert_eq!(
-                SetThreadGroupAffinity(thread, &bad_res, std::ptr::null_mut()),
-                0
-            );
-            assert_eq!(SetThreadAffinityMask(thread, 0), 0);
-
-            // Set group affinity to console core 1; previous returns real initial
-            // affinity, GetThreadGroupAffinity returns shadowed mask, while OS
-            // hard affinity stays untouched (soft CPU sets + ideal processor only).
-            let req = GroupAffinity {
-                mask: 0b10,
-                group: 0,
-                reserved: [0; 3],
-            };
-            let mut prev = GroupAffinity::default();
-            assert_eq!(SetThreadGroupAffinity(thread, &req, &mut prev), 1);
-            assert_eq!(prev, real_before);
-
-            let mut got = GroupAffinity::default();
-            assert_eq!(GetThreadGroupAffinity(thread, &mut got), 1);
-            assert_eq!(got, req);
-
-            let mut real_after = GroupAffinity::default();
-            assert_ne!(host::get_thread_group_affinity(thread, &mut real_after), 0);
-            assert_eq!(real_after, real_before);
-
-            // SetThreadAffinityMask returns previous shadowed mask and updates shadow.
-            assert_eq!(SetThreadAffinityMask(thread, 0b1010), 0b10);
-            assert_eq!(GetThreadGroupAffinity(thread, &mut got), 1);
-            assert_eq!(got.mask, 0b1010);
-            assert_eq!(got.group, 0);
-
-            // SetThreadIdealProcessor & SetThreadIdealProcessorEx shadow console ideal processor.
-            let _ = SetThreadIdealProcessor(thread, 3);
-            assert_eq!(SetThreadIdealProcessor(thread, MAXIMUM_PROCESSORS), 3);
-            let wanted = ProcessorNumber {
-                group: 0,
-                number: 5,
-                reserved: 0,
-            };
-            let mut prev_ideal = ProcessorNumber::default();
-            assert_eq!(
-                SetThreadIdealProcessorEx(thread, &wanted, &mut prev_ideal),
-                1
-            );
-            assert_eq!(prev_ideal.number, 3);
-            assert_eq!(SetThreadIdealProcessor(thread, MAXIMUM_PROCESSORS), 5);
-        })
-        .join()
-        .unwrap();
     }
 }

@@ -8,8 +8,6 @@ namespace Razda4aLauncher.Services;
 
 public sealed class RedactionStats
 {
-    public int GamePaths { get; set; }
-    public int ProjectPaths { get; set; }
     public int UserPaths { get; set; }
     public int UserName { get; set; }
     public int ComputerName { get; set; }
@@ -19,7 +17,6 @@ public sealed class RedactionStats
     public int Tokens { get; set; }
 
     public string Summary() =>
-        $"{GamePaths} game-path(s), {ProjectPaths} project-path(s), " +
         $"{UserPaths} user-path(s), {UserName} username(s), {ComputerName} PC-name(s), " +
         $"{IpAddresses} IP(s), {MacAddresses} MAC(s), {Emails} email(s), {Tokens} token(s)";
 }
@@ -64,73 +61,10 @@ public static class Sanitizer
     private static readonly Regex TokenQuery = new(@"([?&](?:token|key|sig|secret|auth)=)([^&\s""']+)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
     private static readonly Regex Bearer = new(@"(Bearer\s+)[A-Za-z0-9\-._~+/]+=*", RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
-    private static readonly Regex ConfigGameDirLine = new(@"^(\s*set\s+""?GAME_DIR=)([^""\r\n]*)", RegexOptions.IgnoreCase | RegexOptions.Multiline | RegexOptions.Compiled);
-    private static readonly Regex ConfigGameExeLine = new(@"^(\s*set\s+""?GAME_EXE=)([^""\r\n]*)", RegexOptions.IgnoreCase | RegexOptions.Multiline | RegexOptions.Compiled);
-    private static readonly Regex VictoryGameDirAssign = new(@"(VICTORY_GAME_DIR\s*[=:]\s*""?)([^""\r\n]+)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
-
-    private static readonly HashSet<string> GenericDirNames = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "data", "game", "games", "build", "bin", "root", "release", "content", "title", "app", "files", "output", "temp", "tmp"
-    };
-
-    private static string ReplacePathVariants(string text, string? rawPath, string token, Action onHit)
-    {
-        if (string.IsNullOrWhiteSpace(rawPath) || string.IsNullOrEmpty(text))
-            return text;
-
-        var candidates = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        void AddVariant(string p)
-        {
-            var trimmed = p.Trim().Trim('"').TrimEnd('\\', '/');
-            if (trimmed.Length < 3) return;
-            candidates.Add(trimmed);
-            candidates.Add(trimmed.Replace('\\', '/'));
-            candidates.Add(trimmed.Replace('/', '\\'));
-            candidates.Add(trimmed.Replace("\\", "\\\\"));
-        }
-
-        AddVariant(rawPath);
-        try { AddVariant(Path.GetFullPath(rawPath.Trim().Trim('"'))); } catch { }
-
-        string s = text;
-        foreach (var cand in candidates.OrderByDescending(c => c.Length))
-        {
-            var rx = new Regex(Regex.Escape(cand), RegexOptions.IgnoreCase);
-            s = rx.Replace(s, _ => { onHit(); return token; });
-        }
-        return s;
-    }
-
-    public static string Clean(string input, RedactionStats stats, string? gameDir = null, string? rootDir = null)
+    public static string Clean(string input, RedactionStats stats)
     {
         if (string.IsNullOrEmpty(input)) return "";
         string s = input;
-
-        // First pass (MUST run before WinUserPath!): scrub exact game and project paths completely
-        // so that a game folder under C:\Users\<user>\... never leaves behind the release folder name.
-        s = ReplacePathVariants(s, gameDir, "<GAME_DIR>", () => stats.GamePaths++);
-        s = ReplacePathVariants(s, rootDir, "<PROJECT_DIR>", () => stats.ProjectPaths++);
-
-        // Also scrub standalone occurrences of the game folder's leaf name (e.g. relative paths in logs).
-        if (!string.IsNullOrWhiteSpace(gameDir))
-        {
-            var trimmedGame = gameDir.Trim().Trim('"').TrimEnd('\\', '/');
-            var leaf = Path.GetFileName(trimmedGame);
-            if (!string.IsNullOrWhiteSpace(leaf) && leaf.Length >= 4 && !GenericDirNames.Contains(leaf))
-            {
-                var rxLeaf = new Regex(Regex.Escape(leaf), RegexOptions.IgnoreCase);
-                s = rxLeaf.Replace(s, _ => { stats.GamePaths++; return "<GAME_DIR>"; });
-            }
-        }
-
-        // Scrub any remaining inline VICTORY_GAME_DIR=... assignments in logs/scripts.
-        s = VictoryGameDirAssign.Replace(s, m =>
-        {
-            var val = m.Groups[2].Value.Trim();
-            if (val.Equals("<GAME_DIR>", StringComparison.Ordinal)) return m.Value;
-            stats.GamePaths++;
-            return m.Groups[1].Value + "<GAME_DIR>";
-        });
 
         s = WinUserPath.Replace(s, m => { stats.UserPaths++; return m.Groups[1].Value + "<USER>"; });
         s = UnixUserPath.Replace(s, m => { stats.UserPaths++; return m.Groups[1].Value + "<USER>"; });
@@ -163,36 +97,6 @@ public static class Sanitizer
 
         return s;
     }
-
-    public static string CleanConfigBat(string input, RedactionStats stats, string? gameDir, string? rootDir)
-    {
-        if (string.IsNullOrEmpty(input)) return "";
-        string s = ConfigGameDirLine.Replace(input, m => { stats.GamePaths++; return m.Groups[1].Value + "<GAME_DIR>"; });
-        s = ConfigGameExeLine.Replace(s, m => { stats.GamePaths++; return m.Groups[1].Value + @"%GAME_DIR%\<GAME_EXE>"; });
-        return Clean(s, stats, gameDir, rootDir);
-    }
-
-    public static string CleanEnvValue(string key, string value, RedactionStats stats, string? gameDir, string? rootDir)
-    {
-        if (string.IsNullOrEmpty(value)) return "";
-
-        if (key.Equals("VICTORY_GAME_DIR", StringComparison.OrdinalIgnoreCase))
-        {
-            stats.GamePaths++;
-            return "<GAME_DIR>";
-        }
-
-        if (key.Equals("VICTORY_CACHE_DIR", StringComparison.OrdinalIgnoreCase) ||
-            key.Equals("VICTORY_DATA_DIR", StringComparison.OrdinalIgnoreCase) ||
-            key.Equals("VICTORY_FIDELITYFX_DIR", StringComparison.OrdinalIgnoreCase) ||
-            key.Equals("VICTORY_LOG_FILE", StringComparison.OrdinalIgnoreCase))
-        {
-            string replaced = ReplacePathVariants(value, rootDir, "<PROJECT_DIR>", () => stats.ProjectPaths++);
-            return Clean(replaced, stats, gameDir, rootDir);
-        }
-
-        return Clean(value, stats, gameDir, rootDir);
-    }
 }
 
 public sealed class LocalZipReportSink : IReportSink
@@ -209,30 +113,26 @@ public sealed class LocalZipReportSink : IReportSink
         BugReportInput input)
     {
         var stats = new RedactionStats();
-        string? gameDir = appliedEnv.TryGetValue("VICTORY_GAME_DIR", out var envGameDir) && !string.IsNullOrWhiteSpace(envGameDir)
-            ? envGameDir
-            : ConfigStore.ReadConfigBat(rootDir).GameDir;
-
         var logPath = Path.Combine(rootDir, "logs", "last_run.log");
         string rawLog = ReadRecentLogAndErrors(logPath, 250);
-        string cleanLog = Sanitizer.Clean(rawLog, stats, gameDir, rootDir);
+        string cleanLog = Sanitizer.Clean(rawLog, stats);
 
-        var (fpsLog, frameMsLog, vramMbLog, vramBudgetMbLog, gpuBusyPctLog) = ParseMetricsFromLog(rawLog);
+        var (fpsLog, frameMsLog, vramMbLog, vramBudgetMbLog) = ParseMetricsFromLog(rawLog);
 
         var cleanEnv = appliedEnv.ToDictionary(
             kv => kv.Key,
-            kv => Sanitizer.CleanEnvValue(kv.Key, kv.Value, stats, gameDir, rootDir)
+            kv => Sanitizer.Clean(kv.Value, stats)
         );
         string appliedEnvJson = JsonSerializer.Serialize(cleanEnv, new JsonSerializerOptions { WriteIndented = true });
 
         var prefsPath = Path.Combine(rootDir, "launcher_prefs.bat");
         string cleanPrefs = File.Exists(prefsPath)
-            ? Sanitizer.Clean(File.ReadAllText(prefsPath, Encoding.UTF8), stats, gameDir, rootDir)
+            ? Sanitizer.Clean(File.ReadAllText(prefsPath, Encoding.UTF8), stats)
             : "(launcher_prefs.bat not created yet)";
 
         var configPath = Path.Combine(rootDir, "config.bat");
         string cleanConfig = File.Exists(configPath)
-            ? Sanitizer.CleanConfigBat(File.ReadAllText(configPath, Encoding.UTF8), stats, gameDir, rootDir)
+            ? Sanitizer.Clean(File.ReadAllText(configPath, Encoding.UTF8), stats)
             : "(config.bat not created yet)";
 
         var reportObj = new
@@ -266,8 +166,7 @@ public sealed class LocalZipReportSink : IReportSink
                 used_this_launcher = input.UsedThisLauncher,
                 profile = prefs.Profile,
                 framegen = prefs.FrameGen,
-                skip_intro = prefs.SkipIntro,
-                engine_settings_profile = prefs.EngineSettingsProfile
+                skip_intro = prefs.SkipIntro
             },
             metrics = new
             {
@@ -276,24 +175,21 @@ public sealed class LocalZipReportSink : IReportSink
                 fps_native_log = fpsLog,
                 fps_fg_log = (double?)null,
                 frame_times_ms_log = frameMsLog,
-                gpu_busy_pct_log = gpuBusyPctLog,
                 vram_local_mb_log = vramMbLog,
                 vram_budget_mb_log = vramBudgetMbLog,
                 source = "user and/or parsed log; null if unknown"
             },
             user = new
             {
-                what_happened = Sanitizer.Clean(input.WhatHappened, stats, gameDir, rootDir),
-                scene = Sanitizer.Clean(input.Scene, stats, gameDir, rootDir),
+                what_happened = Sanitizer.Clean(input.WhatHappened, stats),
+                scene = Sanitizer.Clean(input.Scene, stats),
                 repro = input.Repro
             },
             redaction = new
             {
-                policy = "razda4a-sanitize-2",
+                policy = "razda4a-sanitize-1",
                 counts = new
                 {
-                    game_paths = stats.GamePaths,
-                    project_paths = stats.ProjectPaths,
                     user_paths = stats.UserPaths,
                     username = stats.UserName,
                     computer_name = stats.ComputerName,
@@ -394,9 +290,9 @@ public sealed class LocalZipReportSink : IReportSink
         }
     }
 
-    private static (double? Fps, double? FrameMs, int? VramMb, int? VramBudgetMb, double? GpuBusyPct) ParseMetricsFromLog(string log)
+    private static (double? Fps, double? FrameMs, int? VramMb, int? VramBudgetMb) ParseMetricsFromLog(string log)
     {
-        double? fps = null, frameMs = null, gpuBusyPct = null;
+        double? fps = null, frameMs = null;
         int? vramMb = null, budgetMb = null;
         foreach (var line in log.Split('\n'))
         {
@@ -406,11 +302,6 @@ public sealed class LocalZipReportSink : IReportSink
                 if (double.TryParse(m.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture, out var f)) fps = f;
                 if (double.TryParse(m.Groups[2].Value, System.Globalization.CultureInfo.InvariantCulture, out var ms)) frameMs = ms;
             }
-            var mg = Regex.Match(line, @"the card about\s+([0-9.]+)%\s+busy", RegexOptions.IgnoreCase);
-            if (mg.Success && double.TryParse(mg.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture, out var g))
-            {
-                gpuBusyPct = g;
-            }
             var mv = Regex.Match(line, @"vram_mb=(\d+)\s+vram_budget_mb=(\d+)");
             if (mv.Success)
             {
@@ -418,6 +309,6 @@ public sealed class LocalZipReportSink : IReportSink
                 if (int.TryParse(mv.Groups[2].Value, out var b)) budgetMb = b;
             }
         }
-        return (fps, frameMs, vramMb, budgetMb, gpuBusyPct);
+        return (fps, frameMs, vramMb, budgetMb);
     }
 }

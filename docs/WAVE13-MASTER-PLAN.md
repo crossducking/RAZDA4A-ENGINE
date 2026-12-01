@@ -94,9 +94,9 @@ One commit for the title bar and the HUD wordmark plus watermark. Screenshot the
 
 ### (b) Cleanup of other forks
 
-This tree is a VIctory fork that cherry-picks. Remove leftover fork names from code, paths, and scripts when they read as if that fork were us. Keep credits in docs for people who actually helped. Belobog / upstream-contributor may stay in those credits.
+This tree is a VIctory fork that cherry-picks. Remove leftover fork names from code, paths, and scripts when they read as if that fork were us. Keep credits in docs for people who actually helped. upstream-contributor / upstream-contributor may stay in those credits.
 
-No Belobog install path was found on this branch. What is here are comments. Known sites: `crates/victory-shader/src/emit/lower.rs` around 6121 (`VIctory-upstream-contributor-AMD`), `crates/victory-gpu/src/pipeline/host.rs` around 160, `crates/victory-gpu/src/pipeline/make.rs` around 21, `crates/victory-gpu/src/ambient.rs` around 12, `crates/victory-gpu/src/residency.rs` header, `draw.rs` comments that name codec-d/cool_fox, `crates/victory-hle/src/modules/audio.rs`, `crates/victory-hle/src/modules/dstorage.rs`.
+No upstream-contributor install path was found on this branch. What is here are comments. Known sites: `crates/victory-shader/src/emit/lower.rs` around 6121 (`VIctory-upstream-contributor-AMD`), `crates/victory-gpu/src/pipeline/host.rs` around 160, `crates/victory-gpu/src/pipeline/make.rs` around 21, `crates/victory-gpu/src/ambient.rs` around 12, `crates/victory-gpu/src/residency.rs` header, `draw.rs` comments that name codec-d/cool_fox, `crates/victory-hle/src/modules/audio.rs`, `crates/victory-hle/src/modules/dstorage.rs`.
 
 Replace a fork name in a code comment with the commit hash, or move the credit to `docs/integration-community-prs.md`. Do not change behavior in that commit. NVIDIA readers still need the README pointer to a community NVIDIA fork; that pointer stays.
 
@@ -108,7 +108,7 @@ Already the first section. Do not skip it when a new note arrives.
 
 ### (d) Checkpoint reports
 
-After every 5–6 commits, or after any change you are keeping because the numbers moved, write prior benchmark records (01, 02, …). Commit it. The short summary at the bottom is what the user forwards. Do not make them read the log.
+After every 5–6 commits, or after any change you are keeping because the numbers moved, write `docs/reports/checkpoint-NN.md` (01, 02, …). Commit it. The short summary at the bottom is what the user forwards. Do not make them read the log.
 
 ```
 # Checkpoint NN
@@ -164,7 +164,7 @@ git pull origin integration/upstream-port-2
 git log -1 --oneline
 ```
 
-Read the newest prior benchmark records and `logs\handoff-checkpoint.txt`. Continue at that checkpoint's "Next". Rebuild with `docs/TESTING-HANDOFF.md` section 1 if the last kept commit touched Rust.
+Read the newest `docs/reports/checkpoint-*.md` and `logs\handoff-checkpoint.txt`. Continue at that checkpoint's "Next". Rebuild with `docs/TESTING-HANDOFF.md` section 1 if the last kept commit touched Rust.
 
 Revert one commit (no force-push):
 

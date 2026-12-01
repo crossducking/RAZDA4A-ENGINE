@@ -38,7 +38,7 @@ mod copystat;
 #[cfg(all(windows, feature = "diagnostics"))]
 mod faultbook;
 #[cfg(windows)]
-pub mod cores;
+mod cores;
 pub mod descriptor;
 pub mod device;
 #[cfg(windows)]
@@ -52,10 +52,6 @@ pub mod frame;
 mod book;
 #[cfg(windows)]
 mod framegen;
-#[cfg(windows)]
-pub(crate) mod gpu_bcpack;
-#[cfg(windows)]
-pub(crate) mod gpu_detile;
 #[cfg(windows)]
 mod host;
 #[cfg(windows)]
@@ -72,8 +68,6 @@ pub mod port_descriptors;
 mod port_journal;
 #[cfg(windows)]
 mod land;
-#[cfg(windows)]
-mod ledger;
 pub mod list;
 pub mod object;
 pub mod pipeline;
@@ -127,20 +121,6 @@ mod texback;
 
 #[cfg(windows)]
 pub use host::{on_failure, world_entered};
-pub use pipeline::{bvh_builder_enabled, skip_bvh_builder_rt_off};
-
-/// Whether the native GPU BCPack compute decoder is enabled
-/// (`VICTORY_GPU_BCPACK`; on by default, `0` opts out to CPU).
-#[cfg(windows)]
-pub fn gpu_bcpack_enabled() -> bool {
-    gpu_bcpack::on()
-}
-
-/// Decodes a single BCPack stream on the GPU using the shipped tables.
-#[cfg(windows)]
-pub fn gpu_bcpack_decode(bc: u8, src: &[u8], dst: &mut [u8]) -> Result<(), String> {
-    gpu_bcpack::decode_gpu(bc, src, dst)
-}
 
 /// Whether `switch` is on now, if it is one of those `VICTORY_AB` turns on and
 /// off while the title runs (`ab`).

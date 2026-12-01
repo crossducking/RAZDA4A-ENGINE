@@ -97,6 +97,31 @@ fn most() -> u64 {
     *MOST.get_or_init(|| std::env::var("VICTORY_INPLACE_MB").ok().and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(4096) << 20)
 }
 
+/// Stage 3 Zero-Copy UMA over `SEC_COMMIT` physical-page sections
+/// (`VICTORY_STAGE3_UMA_SECTIONS=1`, paired with `VICTORY_FILE_PHYSICAL=1` sparse sections).
+pub(crate) fn stage3_uma_sections() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_STAGE3_UMA_SECTIONS").is_some_and(|v| v == "1"))
+}
+
+/// Maximum buffer size (in bytes) eligible to override `cards()` and stay in
+/// Zero-Copy UMA (`VICTORY_STAGE3_UMA_MAX_KB`, default 4096 KiB = 4 MiB).
+pub(crate) fn stage3_uma_allows(size: u64) -> bool {
+    if !stage3_uma_sections() {
+        return false;
+    }
+    static MAX_BYTES: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    let max_bytes = *MAX_BYTES.get_or_init(|| {
+        let kb = std::env::var("VICTORY_STAGE3_UMA_MAX_KB")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .unwrap_or(4096);
+        tracing::info!(max_kb = kb, "Stage 3 Zero-Copy UMA section placement active");
+        kb << 10
+    });
+    size <= max_bytes
+}
+
 /// In place now: windows and their bytes, title buffers and their bytes;
 /// then, since the start: asks turned down because the memory is a view
 /// or not private memory committed whole, because the host refused,
@@ -130,20 +155,70 @@ pub(crate) fn place_part(device: &ID3D12Device, start: u64, len: u64) -> Result<
     Ok(Placed { buffer, heap, gpu, bias: start - at })
 }
 
+/// Places a buffer directly inside a `SEC_COMMIT` physical-page section heap
+/// opened via `OpenExistingHeapFromFileMapping` (0 working-set lock, 0 copies,
+/// 0 VEH page faults, 0 relay readbacks).
+fn place_section(
+    device: &ID3D12Device,
+    section: usize,
+    offset: u64,
+    start: u64,
+    len: u64,
+) -> Result<Placed, Option<windows::core::Error>> {
+    let sub = start & (K64 as u64 - 1);
+    if (offset & (K64 as u64 - 1)) != sub || offset < sub {
+        return Err(None);
+    }
+    let sec_at = offset - sub;
+    let bytes = (sub + len.max(1)).next_multiple_of(K64 as u64);
+    let heap = section_heap(device, section, sec_at + bytes)?;
+    let buffer = place(device, &heap, sec_at, bytes).map_err(Some)?;
+    // SAFETY: a live buffer.
+    let gpu = unsafe { buffer.GetGPUVirtualAddress() } + sub;
+    Ok(Placed { buffer, heap, gpu, bias: sub })
+}
+
 /// Title memory `[start, start + len)` in place, for a window outside
 /// buffers or a title buffer, if [`level`] asks for it and the memory can
 /// be opened; `None` leaves the caller to make a copy, as before.
 pub(crate) fn place_for(start: u64, len: u64, window: bool) -> Option<Placed> {
-    if level() < if window { 1 } else { 2 } {
+    let uma_sec = stage3_uma_sections();
+    if !uma_sec && level() < if window { 1 } else { 2 } {
+        return None;
+    }
+    say();
+    if STATS[1].load(Ordering::Relaxed) + STATS[3].load(Ordering::Relaxed) + len > most() {
+        STATS[6].fetch_add(1, Ordering::Relaxed);
+        return None;
+    }
+    let cov = cover(start as usize, len as usize);
+    if uma_sec && let Cover::Run(section, offset) = cov {
+        let host = crate::host::host()?;
+        match place_section(&host.device, section, offset, start, len) {
+            Ok(placed) => {
+                let at = if window { 0 } else { 2 };
+                STATS[at].fetch_add(1, Ordering::Relaxed);
+                STATS[at + 1].fetch_add(len, Ordering::Relaxed);
+                return Some(placed);
+            }
+            Err(None) => {
+                STATS[4].fetch_add(1, Ordering::Relaxed);
+                return None;
+            }
+            Err(Some(e)) => {
+                if STATS[5].fetch_add(1, Ordering::Relaxed) < 8 {
+                    tracing::warn!(start = format_args!("{start:#x}"), len, error = %e, "section UMA not opened in place: a copy instead");
+                }
+                return None;
+            }
+        }
+    }
+    if !uma_sec && level() < if window { 1 } else { 2 } {
         return None;
     }
     // View memory: known from the runtime without asking Windows.
-    if cover(start as usize, len as usize) != Cover::None {
+    if cov != Cover::None {
         STATS[4].fetch_add(1, Ordering::Relaxed);
-        return None;
-    }
-    if STATS[1].load(Ordering::Relaxed) + STATS[3].load(Ordering::Relaxed) + len > most() {
-        STATS[6].fetch_add(1, Ordering::Relaxed);
         return None;
     }
     let host = crate::host::host()?;
@@ -288,6 +363,9 @@ struct Views {
     /// Our own view of a whole section, by its handle (0: the host gave
     /// none), made when first asked for ([`beside`]) and kept.
     whole: Vec<(usize, usize)>,
+    /// Cached `ID3D12Heap` opened via `OpenExistingHeapFromFileMapping` per
+    /// committed section handle (`None` if the driver refused it once).
+    heaps: Vec<(usize, Option<ID3D12Heap>)>,
 }
 
 /// Read by many threads at once (write faults, landings), changed when the
@@ -298,7 +376,53 @@ static VIEWS: std::sync::RwLock<Views> = std::sync::RwLock::new(Views {
     pages_twice: 0,
     sections: Vec::new(),
     whole: Vec::new(),
+    heaps: Vec::new(),
 });
+
+fn section_heap(
+    device: &ID3D12Device,
+    section: usize,
+    needed_end: u64,
+) -> Result<ID3D12Heap, Option<windows::core::Error>> {
+    {
+        let v = views();
+        let Some(&(_, bytes, committed)) = v.sections.iter().find(|s| s.0 == section) else {
+            return Err(None);
+        };
+        if !committed || needed_end > bytes {
+            return Err(None);
+        }
+        if let Some((_, cached)) = v.heaps.iter().find(|h| h.0 == section) {
+            return cached.clone().ok_or(None);
+        }
+    }
+    let opened = open(device, From::Section(section));
+    let mut v = views_mut();
+    let Some(&(_, bytes, committed)) = v.sections.iter().find(|s| s.0 == section) else {
+        return Err(None);
+    };
+    if !committed || needed_end > bytes {
+        return Err(None);
+    }
+    if let Some((_, cached)) = v.heaps.iter().find(|h| h.0 == section) {
+        return cached.clone().ok_or(None);
+    }
+    match opened {
+        Ok(heap) => {
+            tracing::info!(
+                section = format_args!("{section:#x}"),
+                mb = bytes >> 20,
+                "Stage 3 UMA: opened D3D12 heap on committed physical-page section"
+            );
+            v.heaps.push((section, Some(heap.clone())));
+            Ok(heap)
+        }
+        Err(e) => {
+            v.heaps.push((section, None));
+            Err(Some(e))
+        }
+    }
+}
 
 fn views() -> std::sync::RwLockReadGuard<'static, Views> {
     VIEWS.read().unwrap_or_else(|e| e.into_inner())
@@ -316,6 +440,7 @@ pub fn title_memory_section(section: usize, bytes: u64, committed: bool) {
     // A handle's number given out again: the view was of the section that
     // had it before (it stays mapped: someone may be writing through it).
     v.whole.retain(|w| w.0 != section);
+    v.heaps.retain(|h| h.0 != section);
     v.sections.push((section, bytes, committed));
 }
 
@@ -324,6 +449,7 @@ pub fn title_memory_section(section: usize, bytes: u64, committed: bool) {
 pub fn title_memory_section_gone(section: usize) {
     let whole = {
         let mut v = views_mut();
+        v.heaps.retain(|h| h.0 != section);
         let at = v.whole.iter().position(|w| w.0 == section);
         at.map(|i| v.whole.swap_remove(i).1)
     };
@@ -643,15 +769,33 @@ pub(crate) fn beside_page(page: usize) -> Option<(usize, [usize; 8])> {
 /// one's state: a millisecond in the title's big blocks, so ask when a
 /// copy is made, not when it is used).
 pub(crate) fn private_whole(at: usize, len: usize) -> bool {
-    // SAFETY: plain data filled in by the query.
-    let mut info: mem::MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
-    // SAFETY: a valid out pointer of the right size.
-    let n = unsafe { mem::VirtualQuery(at as *const c_void, &mut info, size_of_val(&info)) };
-    n != 0
-        && info.State == mem::MEM_COMMIT
-        && info.Type == mem::MEM_PRIVATE
-        && info.Protect == mem::PAGE_READWRITE
-        && (info.BaseAddress as usize).saturating_add(info.RegionSize) >= at.saturating_add(len)
+    let end = at.saturating_add(len);
+    let mut cursor = at;
+    let mut alloc_base: *mut c_void = std::ptr::null_mut();
+    while cursor < end {
+        // SAFETY: plain data filled in by the query.
+        let mut info: mem::MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
+        // SAFETY: a valid out pointer of the right size.
+        let n = unsafe { mem::VirtualQuery(cursor as *const c_void, &mut info, size_of_val(&info)) };
+        if n == 0
+            || info.State != mem::MEM_COMMIT
+            || info.Type != mem::MEM_PRIVATE
+            || info.Protect != mem::PAGE_READWRITE
+        {
+            return false;
+        }
+        if alloc_base.is_null() {
+            alloc_base = info.AllocationBase;
+        } else if info.AllocationBase != alloc_base {
+            return false;
+        }
+        let region_end = (info.BaseAddress as usize).saturating_add(info.RegionSize);
+        if region_end <= cursor {
+            return false;
+        }
+        cursor = region_end;
+    }
+    true
 }
 
 fn hr<T>(result: &windows::core::Result<T>) -> String {

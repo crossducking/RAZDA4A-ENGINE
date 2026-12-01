@@ -127,7 +127,6 @@ fn build() -> [u8; BUILD_LEN] {
             "VICTORY_MESH_OUTPUT_STRICT",
             "VICTORY_BVH_FENCES",
             "VICTORY_BVH_BOUNDS",
-            "VICTORY_WATER_TILE_SLOTS",
         ] {
             bytes.extend_from_slice(name.as_bytes());
             bytes.push(b'=');
@@ -136,9 +135,6 @@ fn build() -> [u8; BUILD_LEN] {
             }
             bytes.push(0);
         }
-        // Invalidate cached wave32 halves translations emitted before the
-        // `console_lane` / `lane_bit` `self.halves` fix.
-        bytes.extend_from_slice(b"water_halves_v1\0");
         // And which clean-up passes ran over the translated code.
         bytes.extend_from_slice(&victory_shader::emit::shader_opt().to_le_bytes());
         // Renderer port 5 (`VICTORY_PORT_CBV=1`): constant buffers read as raw
@@ -146,9 +142,6 @@ fn build() -> [u8; BUILD_LEN] {
         // their key.
         if victory_shader::emit::constants_raw() {
             bytes.extend_from_slice(b"VICTORY_PORT_CBV=1");
-        }
-        if victory_shader::emit::constants_zero_cbv() {
-            bytes.extend_from_slice(b"VICTORY_ZERO_CBV=1");
         }
         bytes
     });
@@ -187,27 +180,6 @@ pub(crate) fn host_shader(container: &[u8]) -> Result<HostShader, String> {
     let translate = |c: &[u8]| victory_shader::emit::translate(c).map_err(|e| e.to_string());
     match CACHE.get() {
         Some(cache) => cached(cache, &build(), container, translate, refresh_in_runs()),
-        None => translate(container),
-    }
-}
-
-/// The typed descriptor formats are part of the translation's identity.
-pub(crate) fn table_uint16_shader(
-    container: &[u8],
-    bindings: &'static [victory_shader::emit::TableUint16],
-) -> Result<HostShader, String> {
-    let mut key = blake3::Hasher::new_derive_key("VIctory table uint16 shader v1");
-    key.update(&build());
-    for binding in bindings {
-        key.update(&[binding.slot, binding.components]);
-        key.update(&binding.offset_dwords.to_le_bytes());
-    }
-    let key = *key.finalize().as_bytes();
-    let translate = |c: &[u8]| {
-        victory_shader::emit::translate_table_uint16(c, bindings).map_err(|e| e.to_string())
-    };
-    match CACHE.get() {
-        Some(cache) => cached(cache, &key, container, translate, refresh_in_runs()),
         None => translate(container),
     }
 }

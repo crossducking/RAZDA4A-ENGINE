@@ -1,21 +1,34 @@
 @echo off
+chcp 65001 >nul
 setlocal
 
 REM ============================================================================
-REM  RAZDA4A XEN - Budget & 16 GB RAM Edition
-REM  Portable x86-64-v3 release build | Win10 Agility SDK | FSR 4.1.2 ML + HUDLess FG
-REM  Run with --no-gui to skip the Launch Options dialog (VILauncher / CLI friendly).
+REM  RAZDA4A XEN — Main Edition (Stage 3.8 Native & Smooth FG)
+REM  Portable x86-64-v3 release build | Win10 Agility SDK 1.620 | 16 GB SAM/RAM
+REM  Flags: --no-gui (skip dialog) | --fg (enable FG) | --nofg (pure native)
 REM ============================================================================
 
 set "ROOT=%~dp0"
 if "%ROOT:~-1%"=="\" set "ROOT=%ROOT:~0,-1%"
 
-set "XEN_FRAMEGEN=1"
+set "XEN_FRAMEGEN=0"
 set "XEN_SKIP_INTRO=0"
 set "XEN_PROFILE=balanced"
 if exist "%ROOT%\launcher_prefs.bat" call "%ROOT%\launcher_prefs.bat"
 
-if /I not "%~1"=="--no-gui" (
+set "SKIP_GUI=0"
+:parse_cli
+if "%~1"=="" goto cli_done
+if /I "%~1"=="--no-gui" set "SKIP_GUI=1"
+if /I "%~1"=="--fg" set "XEN_FRAMEGEN=1"
+if /I "%~1"=="--nofg" set "XEN_FRAMEGEN=0"
+if /I "%~1"=="--main" set "XEN_PROFILE=balanced"
+if /I "%~1"=="--safe" set "XEN_PROFILE=safe"
+shift
+goto parse_cli
+:cli_done
+
+if "%SKIP_GUI%"=="0" (
     if exist "%ROOT%\launcher_ui.ps1" (
         powershell -NoProfile -ExecutionPolicy Bypass -STA -File "%ROOT%\launcher_ui.ps1" -PrefsFile "%ROOT%\launcher_prefs.bat" -ConfigFile "%ROOT%\config.bat" -RootDir "%ROOT%"
         if errorlevel 2 exit /b 0
@@ -51,111 +64,115 @@ set "VICTORY_GAME_DIR=%GAME_DIR%"
 set "VICTORY_CACHE_DIR=%ROOT%\cache"
 set "VICTORY_DATA_DIR=%ROOT%\data"
 set "VICTORY_FIDELITYFX_DIR=%ROOT%\fidelityfx"
-set "VICTORY_LOG=info"
+set "VICTORY_LOG=warn,victory_gpu::host=info,victory_gpu::pipeline=info"
 set "VICTORY_LOG_FILE=%ROOT%\logs\last_run.log"
 
-REM === GRAPHICS QUALITY: Native AMD FSR 4.1.2 ML + Reflections + Air ===
+REM === GRAPHICS QUALITY & TEXTURE INTEGRITY ===
 set "VICTORY_FSR_PC=1"
 set "VICTORY_AMBIENT=0.75"
 set "VICTORY_AMBIENT_AIR=1.5"
 set "VICTORY_AMBIENT_REFLECT=1.0"
 set "VICTORY_SCALAR_SPLITS=0"
-set "VICTORY_WATER_TILE_SLOTS=1"
+set "VICTORY_SHOW_AFTER=1"
+set "VICTORY_KEEP_SHOWN=2"
+set "VICTORY_TEXTURE_AWAY_MS=10000"
+set "VICTORY_TEXTURE_NO_WAIT=1"
+set "VICTORY_TEXTURE_LOOK_MS=350"
+set "VICTORY_SKIP_PIPELINES=240cb516c1af0bc3"
 
-REM === AMD FIDELITYFX FRAME GENERATION (chosen in launcher checkbox) ===
+REM === DISPLAY & PACING (Native SUBMIT_FRAMES=2 | Smooth FG SUBMIT_FRAMES=1) ===
 set "VICTORY_FIDELITYFX_FRAMEGEN=%XEN_FRAMEGEN%"
 set "VICTORY_FRAMEGEN_AHEAD=1"
+set "VICTORY_SUBMIT_FRAMES=2"
+if "%XEN_FRAMEGEN%"=="1" (
+    set "VICTORY_FRAMEGEN_AHEAD=0"
+    set "VICTORY_SUBMIT_FRAMES=1"
+)
+set "VICTORY_FRAMEGEN_EMA=1"
 set "VICTORY_FRAMEGEN_HUDLESS=1"
 set "VICTORY_ALLOW_TEARING=1"
 set "VICTORY_VSYNC=0"
-set "VICTORY_FRAME_INTERVAL_MS=16.667"
+set "VICTORY_FRAME_INTERVAL_MS=0"
+set "VICTORY_TITLE_FPS=60"
 
-REM === FACE FIX + MAX CPU FPS (6-core friendly, fast texture recheck) ===
+REM === VERIFIED MAIN ENGINE: SAFE DEFAULTS + 6-CORE TUNING ===
+set "VICTORY_FILE_PHYSICAL=0"
+set "VICTORY_STAGING_BAR=0"
+set "VICTORY_STAGE3_UNPIN_AFFINITY=1"
+set "VICTORY_LANE_CORE=1"
+set "VICTORY_HEAP_RECHECK=0"
+set "VICTORY_WC_NO_BACK=1"
+set "VICTORY_WC_KEEP_STORES=1"
+set "VICTORY_WC_NO_BACK_MIN_KB=256"
+set "VICTORY_JOIN_PARTS=12"
+set "VICTORY_THIN=1"
+set "VICTORY_THIN_THREADS=5"
+set "VICTORY_LAND_THREADS=2"
+set "VICTORY_LAND_SKIP=1"
+set "VICTORY_WIDE_BACK=1"
+set "VICTORY_WIDE_SPIN=0"
+set "VICTORY_HELPER_PRIORITY=1"
+
+REM === ZERO-HITCH PSO CAPS & PIPELINE CACHE ===
 set "VICTORY_COMPUTE_WAIT_MS=5000"
 set "VICTORY_COMPUTE_LATE_WAIT_MS=400"
-set "VICTORY_HELPER_PRIORITY=1"
-set "VICTORY_SUBMIT_FRAMES=2"
+set "VICTORY_SCREEN_WAIT_MS=500"
+set "VICTORY_PIPELINE_WAIT_MS=200"
+set "VICTORY_PIPELINE_FIRST_WAIT_MS=12"
+set "VICTORY_PIPELINE_FIRST_CS_MS=20"
+set "VICTORY_PIPELINE_WORKERS=2"
+set "VICTORY_SCREEN_WORKERS=1"
+set "VICTORY_LIBRARY=1"
+set "VICTORY_LIBRARY_STORE_LATER=1"
+set "VICTORY_LIBRARY_SAVE_S=60"
+set "VICTORY_PIPELINE_BOOK=1"
+
+REM === SUBMIT, RELAY & DESCRIPTOR HOOKS ===
 set "VICTORY_CARD_STEPS=2"
 set "VICTORY_PLACED_ORDER=1"
 set "VICTORY_FETCH_CHECK=1"
-set "VICTORY_TEXTURE_NO_WAIT=1"
-set "VICTORY_TEXTURE_LOOK_MS=350"
 set "VICTORY_RELAY=2"
-set "VICTORY_WIDE_BACK=1"
-set "VICTORY_WIDE_SPIN=100"
+set "VICTORY_RELAY_COPY=1"
 set "VICTORY_CARD_REHASH_RUNS=1"
 set "VICTORY_JOIN_COPIES=1"
 set "VICTORY_JOIN_BARRIERS=1"
 set "VICTORY_UP_QUEUE=1"
 set "VICTORY_INDIRECT_WINDOW=0"
-set "VICTORY_RELAY_COPY=1"
 set "VICTORY_INDIRECT_BATCH=1"
 set "VICTORY_MAP_THREADS=1"
 set "VICTORY_CARD_AWAKE=1"
-set "VICTORY_SHOW_AFTER=1"
-set "VICTORY_KEEP_SHOWN=2"
-set "VICTORY_TEXTURE_AWAY_MS=10000"
-set "VICTORY_THIN=1"
-set "VICTORY_THIN_THREADS=4"
-set "VICTORY_LAND_THREADS=3"
-set "VICTORY_LAND_SKIP=1"
-set "VICTORY_JOIN_PARTS=16"
 set "VICTORY_UPLOAD_AHEAD=1"
 set "VICTORY_HOLES_ONCE=30"
 set "VICTORY_FILE_CACHE=1"
-set "VICTORY_WC_NO_BACK=1"
 set "VICTORY_CLOSED_PLAN=1"
 set "VICTORY_PORT_JOURNAL=1"
 set "VICTORY_PORT_GUARD=1"
 set "VICTORY_PORT_DESCRIPTORS=1"
 set "VICTORY_SWEEP_ASYNC=1"
 
-REM === PSO PIPELINE CACHE (4 general + 4 compute/screen workers) ===
-set "VICTORY_LIBRARY=1"
-set "VICTORY_LIBRARY_STORE_LATER=1"
-set "VICTORY_LIBRARY_SAVE_S=60"
-set "VICTORY_PIPELINE_BOOK=1"
-set "VICTORY_PIPELINE_WORKERS=4"
-
-REM === 16 GB RAM + ZERO-OOM (0x8007000E) + DYNAMIC AUTO-VRAM ===
-REM Note: VICTORY_CARD_BUFFERS_MIN_KB is left unset ("auto") so 8 GB GPUs
-REM automatically use 512 KB instead of being overridden down to 64 KB.
+REM === 16 GB RAM & AUTO-VRAM RESIDENCY ===
 set "VICTORY_RESIDENCY=1"
 set "VICTORY_SEGMENT_TIGHT=92"
+set "VICTORY_WAIT_RESIDENT=textures"
+set "VICTORY_SCRATCH_SPARE_MB=128"
+set "VICTORY_READ_KEEP_MB=32"
 set "VICTORY_STAGING_IDLE_MS=1500"
 set "VICTORY_WINDOW_IDLE_MS=2500"
-set "VICTORY_SCRATCH_SPARE_MB=16"
-set "VICTORY_READ_KEEP_MB=16"
-set "VICTORY_WAIT_RESIDENT=textures"
 set "VICTORY_KEEP_FREED=0"
-set "VICTORY_LIST_IDLE_MOST=1024"
+set "VICTORY_LIST_IDLE_MOST=512"
 set "VICTORY_LIST_IDLE_TRIM_S=60"
-set "VICTORY_LATE_WAIT_LISTS=512"
+set "VICTORY_LATE_WAIT_LISTS=256"
 set "VICTORY_BURY_LAG=4"
 set "VICTORY_SNAPSHOT_POOL=32"
-set "VICTORY_MEMORY_MAP=0"
-set "VICTORY_FILE_PHYSICAL=auto"
-set "VICTORY_STAGING_BAR=0"
-set "VICTORY_SEND_BAR=0"
 
-REM === APPLY SELECTED LAUNCHER PROFILE ===
-if /I "%XEN_PROFILE%"=="low_commit" (
-    set "VICTORY_FILE_PHYSICAL=1"
-)
-if /I "%XEN_PROFILE%"=="cbv_exp" (
-    set "VICTORY_PORT_CBV=1"
-    set "VICTORY_PORT_CBV_PLACE=1"
-    set "VICTORY_PORT_CBV_SHADOW=2"
-)
+REM === OPTIONAL 8 GB VRAM SAFE PROFILE ===
 if /I "%XEN_PROFILE%"=="safe" (
-    REM Verified 8 GB VRAM live-budget fit (PR #1 by nathanbzrr: RX 7600 8 GB 3.67 -> 12.7 native / 24.86 FG FPS)
     set "VICTORY_ALLOW_TEARING=0"
     set "VICTORY_VSYNC=1"
-    set "VICTORY_HELPER_PRIORITY=0"
     set "VICTORY_SUBMIT_FRAMES=1"
-    set "VICTORY_JOIN_PARTS=12"
-    set "VICTORY_PORT_DESCRIPTORS=1"
-    set "VICTORY_PIPELINE_WORKERS=4"
+    set "VICTORY_THIN_THREADS=4"
+    set "VICTORY_FILE_PHYSICAL=1"
+    set "VICTORY_STAGING_BAR=0"
     set "VICTORY_SEGMENT_TIGHT=85"
     set "VICTORY_TEXTURE_KEEP_PERCENT=54"
     set "VICTORY_TEXTURE_ROOM_PERCENT=74"
@@ -165,6 +182,8 @@ if /I "%XEN_PROFILE%"=="safe" (
     set "VICTORY_WINDOW_BUDGET_MB=96"
     set "VICTORY_WINDOW_IDLE_MS=2000"
     set "VICTORY_SEND_SPARE_MB=24"
+    set "VICTORY_SCRATCH_SPARE_MB=32"
+    set "VICTORY_READ_KEEP_MB=16"
     set "VICTORY_CARD_BUFFERS_MIN_KB=128"
     set "VICTORY_CARD_BUFFERS_MB=768"
     set "VICTORY_CARD_ROOM_FOR_TARGETS_MB=1536"
@@ -172,44 +191,24 @@ if /I "%XEN_PROFILE%"=="safe" (
     set "VICTORY_LIST_IDLE_TRIM_S=30"
     set "VICTORY_LATE_WAIT_LISTS=128"
     set "VICTORY_SNAPSHOT_POOL=24"
-    set "VICTORY_FILE_PHYSICAL=1"
-)
-if /I "%XEN_PROFILE%"=="wave13_fps" (
-    REM Opt-in Wave 14.1 Ultra / FPS Experimental profile.
-    set "VICTORY_PORT_CBV=1"
-    set "VICTORY_PORT_CBV_PLACE=1"
-    set "VICTORY_PORT_CBV_SHADOW=2"
-    set "VICTORY_WATER_TILE_SLOTS=1"
-    set "VICTORY_SKIP_RT_TRACE=1"
-    set "VICTORY_GPU_BCPACK=1"
-    set "VICTORY_GPU_DETILE=1"
-    set "VICTORY_RELAXED_CAST=1"
-    set "VICTORY_HEAP_RECHECK=0"
-    set "VICTORY_PIPELINE_WAIT_MS=24"
-    set "VICTORY_LANE_CORE=0"
-    set "VICTORY_THIN_THREADS=4"
 )
 
-REM RDNA4 crash-shader shield + optional startup intro skip
-set "VICTORY_SKIP_PIPELINES=240cb516c1af0bc3"
 if "%XEN_SKIP_INTRO%"=="1" set "VICTORY_SKIP_INTRO=1"
 
-REM PC Controls & Perf Overlay (F2 or ~ = mouse-look, F3 = FPS HUD, top-right corner)
+REM === PC CONTROLS & PERF OVERLAY ===
 set "VICTORY_KBM_PC=1"
 set "VICTORY_PANEL=1"
 set "VICTORY_PANEL_POS=top-right"
 
-set "FG_LABEL=ON (HUDLess 2x FPS)"
-if "%XEN_FRAMEGEN%"=="0" set "FG_LABEL=OFF (Native Zero-Latency)"
+set "FG_LABEL=OFF (Pure Native)"
+if "%XEN_FRAMEGEN%"=="1" set "FG_LABEL=ON (FSR 3.1.6 HUDLess 2x)"
 
 echo ============================================================================
-echo  RAZDA4A XEN - Budget ^& 16 GB RAM Edition
+echo  RAZDA4A XEN — Main Edition (Stage 3.8)
 echo  Profile: %XEN_PROFILE% ^| Frame Generation: %FG_LABEL%
 echo  Controls: F2 or ~ = toggle mouse-look ^| F3 = toggle FPS HUD
-echo  Tip: Run collect_logs.bat to export a sanitized bug report if needed.
 echo ============================================================================
-taskkill /F /IM RAZDA4A_XEN.exe >nul 2>&1
 pushd "%ROOT%"
-start "" /WAIT /B "%ROOT%\RAZDA4A_XEN.exe" run --console series-s "%GAME_EXE%" --execute
+start "" /WAIT /B /ABOVENORMAL "%ROOT%\RAZDA4A_XEN.exe" run --console series-s "%GAME_EXE%" --execute
 popd
 pause

@@ -115,10 +115,7 @@ pub(crate) mod stat {
     pub(crate) const HAD_BYTES: usize = 24;
     /// Jobs.
     pub(crate) const JOBS: usize = 25;
-    pub(crate) const READBACKS_ONLY: usize = 26;
-    pub(crate) const CARD_RETIRE: usize = 27;
-    pub(crate) const TABLES: usize = 28;
-    pub(crate) const COUNT: usize = 29;
+    pub(crate) const COUNT: usize = 26;
 }
 
 static STATS: [AtomicU64; stat::COUNT] = [const { AtomicU64::new(0) }; stat::COUNT];
@@ -174,12 +171,6 @@ pub(crate) fn log(frames: f64) {
         ms(stat::READ_BACKS),
         ms(stat::TOLD),
         ms(stat::REST),
-    );
-    tracing::info!(
-        "relay read-backs and lists per frame: {:.2} ms readbacks, {:.2} ms returning card work and queuing drops, {:.2} ms returning descriptor slots",
-        ms(stat::READBACKS_ONLY),
-        ms(stat::CARD_RETIRE),
-        ms(stat::TABLES),
     );
     tracing::info!(
         "landed per frame: {:.0} pieces, {:.0} with a new byte; of their {:.0} pages of 4 KiB {:.0} with a new byte ({:.1} MB), \

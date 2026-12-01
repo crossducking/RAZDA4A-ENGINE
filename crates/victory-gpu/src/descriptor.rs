@@ -1852,15 +1852,6 @@ fn record(handle: u64, view: View) {
     mirror(handle);
 }
 
-#[cfg(windows)]
-static VIEW_REVISION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-/// Changes when a live view record is about to become stale.
-#[cfg(windows)]
-pub(crate) fn view_revision() -> u64 {
-    VIEW_REVISION.load(std::sync::atomic::Ordering::Acquire)
-}
-
 /// The title released `resource`: the views naming it go stale.
 pub(crate) fn forget(resource: usize) {
     #[cfg(windows)]
@@ -1872,8 +1863,6 @@ pub(crate) fn forget(resource: usize) {
     let Some(entries) = views.by_resource.remove(&resource) else {
         return;
     };
-    #[cfg(windows)]
-    VIEW_REVISION.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
     for i in entries {
         let (view, generation) = views.list[i as usize].clone();
         // Entries freed through a view's other resource may hold another
@@ -1889,6 +1878,21 @@ pub(crate) fn forget(resource: usize) {
         // The view's other resource (a counter) keeps a stale entry, which
         // `forget` of that resource skips.
         views.free.push(i);
+    }
+}
+
+/// Lock-free liveness check for a descriptor record `(i, generation)`.
+/// Inline views (`CONSTANT` / `PLACED`) never die on `forget`; table entries
+/// remain live iff `ENTRY_GENS[i] == generation`.
+#[inline]
+pub(crate) fn is_view_live(i: u32, generation: u32) -> bool {
+    match generation >> KIND_SHIFT {
+        0 => {
+            let live_gen = entry_gen_load(i);
+            live_gen != 0 && live_gen == generation
+        }
+        CONSTANT | PLACED => true,
+        _ => false,
     }
 }
 
@@ -1979,11 +1983,6 @@ pub(crate) fn record_at(handle: u64) -> Option<[u32; 3]> {
 /// The view for pre-read record words `words`, if they are a valid view record.
 pub(crate) fn view_from_words(words: [u32; 3]) -> Option<View> {
     (words[0] == VIEW_TAG).then(|| view_at(words[1], words[2])).flatten()
-}
-
-#[cfg(windows)]
-pub(crate) fn view_record([_, index, generation]: [u32; 3]) -> Option<View> {
-    view_at(index, generation)
 }
 
 /// The view recorded at `handle`, if one is (and its resource is alive).

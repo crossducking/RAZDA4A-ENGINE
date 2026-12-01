@@ -71,8 +71,8 @@ public static class HardwareDetector
 
         string suggestedProfile = (is8GbVram || is6GbVram || isVeryLowVram)
             ? "safe"
-            : (ramGb > 0 && ramGb <= 16.5 && freeVirtualGb < 14.0 ? "low_commit" : "balanced");
-        bool suggestedFg = !(is8GbVram || is6GbVram || isVeryLowVram);
+            : "balanced";
+        bool suggestedFg = false;
 
         bool blocked = false;
         string severity = "ok";

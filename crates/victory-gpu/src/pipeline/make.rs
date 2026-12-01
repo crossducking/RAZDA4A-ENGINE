@@ -42,67 +42,16 @@ pub(crate) struct Pending {
     /// First 16 bytes of the BLAKE3 key (avoids hex-decoding in `known::note`).
     key_bytes: [u8; 16],
     used: AtomicBool,
+    /// Set once a gameplay frame already waited on this pipeline and found it
+    /// cold-compiling (not in the driver disk cache), so subsequent frames do
+    /// not stall 200-500 ms repeatedly (~4 FPS) while the worker finishes it.
+    waited_cold: AtomicBool,
     /// A pass over the screen ([`GraphicsState::screen_pass`]).
     screen: bool,
     /// A compute pipeline (never graphics): once-only compute passes such as
     /// the character head blend-shape map (`61e54e90adccaf6a`) permanently lose
     /// their output for the session if dropped on first bind.
     compute: bool,
-    /// Persistent one-time initialization producer (e.g. head blend-shape map)
-    /// that must keep the full exclusive `VICTORY_COMPUTE_WAIT_MS` budget.
-    required_initialization: bool,
-    /// Why this pipeline is intentionally skipped (e.g. `VICTORY_SKIP_RT_TRACE=1`).
-    left_out: Option<&'static str>,
-}
-
-fn named(shaders: &[Arc<Shader>], name: &[u8]) -> bool {
-    shaders
-        .iter()
-        .any(|s| s.stage == "compute" && s.container.windows(name.len()).any(|w| w == name))
-}
-
-/// Persistent initialization producers that must never be dropped on first bind.
-fn required_initialization(shaders: &[Arc<Shader>]) -> bool {
-    shaders.iter().any(|s| s.hash == "61e54e90adccaf6a")
-        || named(shaders, b"CS_ComputeBlendshapeMappings")
-}
-
-/// BVH-only ScreenProbes / IrradianceCache ray-trace and ray-binning compute
-/// passes that produce zero hits when ray tracing is off (`VICTORY_BVH_BUILDER`
-/// unset/0). Opt-in via `VICTORY_SKIP_RT_TRACE=1`.
-fn bvh_only_trace(shaders: &[Arc<Shader>]) -> bool {
-    shaders.iter().any(|s| {
-        if s.stage != "compute" {
-            return false;
-        }
-        let has = |name: &[u8]| s.container.windows(name.len()).any(|w| w == name);
-        (has(b"CS_ScreenProbes_TraceRays") && has(b"_BVH"))
-            || (has(b"CS_RaytraceVBuffer") && !has(b"Voxels") && !has(b"Fallback"))
-            || has(b"CS_ScreenProbes_EvaluateRayRequests_RayBinning")
-            || has(b"CS_ScreenProbes_GenerateRayBins")
-            || has(b"CS_ScreenProbes_GenerateShaderBins")
-            || has(b"CS_IrradianceCache_Shade_")
-            || has(b"CS_IrradianceCache_ShadeSecondary_")
-            || has(b"CS_IrradianceCache_ShadeVerify_")
-            || has(b"CS_IrradianceCache_GenerateShaderBins")
-            || has(b"CS_IrradianceCache_ShadowTrace")
-    })
-}
-
-/// Returns a static reason if `shaders` should be skipped without entering the
-/// compiler queue (e.g. `VICTORY_SKIP_RT_TRACE=1` when BVH builder is off).
-pub(super) fn left_out(shaders: &[Arc<Shader>]) -> Option<&'static str> {
-    static SKIP_RT_TRACE: OnceLock<bool> = OnceLock::new();
-    let skip_trace = *SKIP_RT_TRACE.get_or_init(|| {
-        if super::bvh_builder_enabled() {
-            return false;
-        }
-        std::env::var_os("VICTORY_SKIP_RT_TRACE").is_some_and(|v| v == "1")
-    });
-    if skip_trace && bvh_only_trace(shaders) {
-        return Some("BVH-only ray trace skipped by VICTORY_SKIP_RT_TRACE=1");
-    }
-    None
 }
 
 // SAFETY: D3D12 objects are free-threaded; the graphics state (whose input
@@ -133,16 +82,9 @@ impl Pending {
         let digest = hasher.finalize();
         let mut key_bytes = [0u8; 16];
         key_bytes.copy_from_slice(&digest.as_bytes()[..16]);
-        let required_initialization = required_initialization(&shaders);
-        let left_out = left_out(&shaders);
         Pending {
-            // Mesh pipelines have no vertex input layout (`inputs.is_empty()`),
-            // so exclude them from `screen_pass` or they hijack the 10 s screen budget.
-            screen: graphics.as_ref().is_some_and(|g| g.screen_pass())
-                && shaders.iter().all(|s| s.stage != "mesh"),
+            screen: graphics.as_ref().is_some_and(|g| g.screen_pass()),
             compute: graphics.is_none() && !shaders.is_empty(),
-            required_initialization,
-            left_out,
             shaders,
             graphics,
             queue_state: AtomicU8::new(NOT_QUEUED),
@@ -151,6 +93,7 @@ impl Pending {
             key: digest.to_hex()[..32].to_owned(),
             key_bytes,
             used: AtomicBool::new(false),
+            waited_cold: AtomicBool::new(false),
         }
     }
 
@@ -418,13 +361,9 @@ fn lost(slot: usize) {
     }
 }
 
-/// Why a pipeline has no host pipeline (diagnostics): why it was left out
-/// on purpose, else its shaders that do not translate, else "refused" or
-/// "being made"; `None` if it has one.
+/// Why a pipeline has no host pipeline (diagnostics): its shaders that do
+/// not translate, else "refused" or "being made"; `None` if it has one.
 pub(crate) fn missing(p: &Pending) -> Option<String> {
-    if let Some(why) = p.left_out {
-        return Some(why.to_owned());
-    }
     match p.made.get() {
         Some(Some(_)) => None,
         None => Some("being made".into()),
@@ -456,15 +395,14 @@ static DONE: (Mutex<()>, Condvar) = (Mutex::new(()), Condvar::new());
 /// mutex when early-started pipelines finish with nobody waiting.
 static WAITERS: AtomicUsize = AtomicUsize::new(0);
 
-/// Waiting allowed per title frame, over all threads (`VICTORY_PIPELINE_WAIT_MS`,
-/// default 24 ms; avoids 500 ms per-frame stalls and GPU starvation on new scenes).
+/// Waiting allowed per title frame, over all threads.
 fn wait_budget() -> Duration {
     static BUDGET: OnceLock<Duration> = OnceLock::new();
     *BUDGET.get_or_init(|| {
         let millis = std::env::var("VICTORY_PIPELINE_WAIT_MS")
             .ok()
             .and_then(|value| value.trim().parse::<u64>().ok())
-            .unwrap_or(24);
+            .unwrap_or(500);
         tracing::info!(millis, "host pipeline wait budget per frame");
         Duration::from_millis(millis)
     })
@@ -517,9 +455,6 @@ pub(crate) enum ReadyState<'a> {
 /// The host pipeline state if it is made (or is made within the frame's budget);
 /// queues it on first use.
 pub(crate) fn ready_state(p: &Arc<Pending>) -> ReadyState<'_> {
-    if p.left_out.is_some() {
-        return ReadyState::Failed;
-    }
     // A still-pending pipeline was requested by the title too. Prewarm it
     // on the next launch, even if this run never got to use it.
     if !p.used.load(Ordering::Relaxed) && !p.used.swap(true, Ordering::Relaxed) {
@@ -549,9 +484,6 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
 /// Makes `p` on this thread if it is not made yet (waiting for a worker
 /// that is making it); whether it has a host pipeline.
 pub(crate) fn now(p: &Arc<Pending>) -> bool {
-    if p.left_out.is_some() {
-        return false;
-    }
     p.make();
     p.made.get().is_some_and(|made| made.is_some())
 }
@@ -559,9 +491,6 @@ pub(crate) fn now(p: &Arc<Pending>) -> bool {
 /// At the title's creation of a pipeline: starts it at once if an earlier
 /// run drew with it (during loading, so the world's first frames find it).
 pub(crate) fn early(p: &Arc<Pending>) {
-    if p.left_out.is_some() {
-        return;
-    }
     if !p.shaders.is_empty() && super::library::wanted_early(&p.key) {
         super::library::EARLY.fetch_add(1, Ordering::Relaxed);
         start(p, EARLY);
@@ -582,31 +511,67 @@ fn shared_budget() -> bool {
 }
 
 /// Per-frame compute wait cap once world startup has completed
-/// (`VICTORY_COMPUTE_LATE_WAIT_MS`, default 48 ms; 0 = use full `compute_budget`).
+/// (`VICTORY_COMPUTE_LATE_WAIT_MS`, default 400 ms; 0 = use full `compute_budget`).
 /// Startup frames (`frame < 180`) and the head blend-shape shader
-/// (`61e54e90adccaf6a` / `CS_ComputeBlendshapeMappings`) keep `VICTORY_COMPUTE_WAIT_MS`.
+/// (`61e54e90adccaf6a`) always keep the full `VICTORY_COMPUTE_WAIT_MS` budget.
 fn compute_late_budget() -> Duration {
     static BUDGET: OnceLock<Duration> = OnceLock::new();
     *BUDGET.get_or_init(|| {
         let millis = std::env::var("VICTORY_COMPUTE_LATE_WAIT_MS")
             .ok()
             .and_then(|v| v.trim().parse().ok())
-            .unwrap_or(48);
+            .unwrap_or(400);
         Duration::from_millis(millis)
     })
+}
+
+/// Max single-touch gameplay wait for a newly bound pipeline (`frame >= 180`),
+/// enough to absorb any warm driver-cache load (`0.3-4 ms`) without causing
+/// 200-500 ms (~2-5 FPS) stutters when entering unexplored streets.
+fn first_touch_gameplay_cap(compute_or_screen: bool) -> Duration {
+    static GFX_CAP: OnceLock<Duration> = OnceLock::new();
+    static CS_CAP: OnceLock<Duration> = OnceLock::new();
+    if compute_or_screen {
+        *CS_CAP.get_or_init(|| {
+            let ms = std::env::var("VICTORY_PIPELINE_FIRST_CS_MS")
+                .ok()
+                .and_then(|v| v.trim().parse::<u64>().ok())
+                .unwrap_or(20);
+            Duration::from_millis(ms)
+        })
+    } else {
+        *GFX_CAP.get_or_init(|| {
+            let ms = std::env::var("VICTORY_PIPELINE_FIRST_WAIT_MS")
+                .ok()
+                .and_then(|v| v.trim().parse::<u64>().ok())
+                .unwrap_or(12);
+            Duration::from_millis(ms)
+        })
+    }
 }
 
 /// Waits for `p` while frame `frame` has budget left.
 fn wait(p: &Pending, frame: u64) {
     let compute = p.compute && !compute_budget().is_zero();
     let screen = !compute && p.screen && !screen_budget().is_zero();
-    // Persistent once-only initialization (head blend-shape map `61e54e90adccaf6a`)
-    // always keeps the full exclusive `VICTORY_COMPUTE_WAIT_MS` budget. Other startup
-    // compute passes (`frame < 180`) keep `compute_budget()` but share the frame budget
-    // across recording threads so 5 threads do not serialize 5x5s stalls on cold scenes.
-    let startup_compute = compute && (frame < 180 || p.required_initialization);
+    // Critical once-only compute passes (startup world frames and the character
+    // head blend-shape map `61e54e90adccaf6a`) always keep the full exclusive
+    // compute wait budget (`VICTORY_COMPUTE_WAIT_MS`). Later gameplay effect
+    // shaders use a capped shared budget so a single slow shader compiles in the
+    // background without freezing gameplay for 5 seconds.
+    let critical_compute = compute
+        && (frame < 180
+            || p.shaders
+                .iter()
+                .any(|s| s.hash == "61e54e90adccaf6a"));
+    // During open-world gameplay (`frame >= 180`), if an earlier frame already
+    // waited for `p` and it missed the driver disk cache (cold multi-second ISA
+    // compile), never stall subsequent frames for 200-500 ms (~4 FPS) each.
+    if !critical_compute && frame >= 180 && p.waited_cold.load(Ordering::Relaxed) {
+        return;
+    }
     let (bucket, budget, shared) = if compute {
-        let b = if startup_compute {
+        let b = if critical_compute {
             compute_budget()
         } else {
             let late = compute_late_budget();
@@ -616,7 +581,7 @@ fn wait(p: &Pending, frame: u64) {
                 compute_budget().min(late)
             }
         };
-        (2usize, b, !p.required_initialization && shared_budget())
+        (2usize, b, !critical_compute && shared_budget())
     } else if screen {
         (1usize, screen_budget(), shared_budget())
     } else {
@@ -629,7 +594,7 @@ fn wait(p: &Pending, frame: u64) {
     // taken by a thread waiting now): 0 graphics, 1 screen passes, 2 compute.
     static SPENT: [Mutex<(u64, Duration)>; 3] = [const { Mutex::new((u64::MAX, Duration::ZERO)) }; 3];
     let spent_of = &SPENT[bucket];
-    let left = {
+    let mut left = {
         let mut spent = spent_of.lock().unwrap_or_else(|e| e.into_inner());
         if spent.0 != frame {
             *spent = (frame, Duration::ZERO);
@@ -642,6 +607,13 @@ fn wait(p: &Pending, frame: u64) {
     };
     if left.is_zero() {
         return;
+    }
+    let reserved = left;
+    if !critical_compute && frame >= 180 {
+        let cap = first_touch_gameplay_cap(compute || screen);
+        if !cap.is_zero() {
+            left = left.min(cap);
+        }
     }
     let waiting = crate::timeline::span("pipeline: first use waits for a host pipeline");
     let started = Instant::now();
@@ -657,7 +629,10 @@ fn wait(p: &Pending, frame: u64) {
     }
     drop(held);
     WAITERS.fetch_sub(1, Ordering::AcqRel);
-    let waited = started.elapsed().min(left);
+    if !critical_compute && frame >= 180 && p.made.get().is_none() {
+        p.waited_cold.store(true, Ordering::Relaxed);
+    }
+    let waited = started.elapsed().min(reserved);
     waiting.end();
     if screen && waited > Duration::from_millis(500) {
         tracing::info!(
@@ -679,7 +654,7 @@ fn wait(p: &Pending, frame: u64) {
         // A frame that began meanwhile has its own budget.
         if spent.0 == frame {
             if shared {
-                spent.1 = spent.1.saturating_sub(left - waited);
+                spent.1 = spent.1.saturating_sub(reserved - waited);
             } else {
                 spent.1 += waited;
             }
@@ -705,38 +680,13 @@ const MAKING: u8 = 3;
 /// the first minute and a half of the world ran at 0.5 to 1.6 s a frame,
 /// dropping up to 2,900 draws a frame (run shaders-1).
 /// `VICTORY_PIPELINE_SLOW=0`: in the order the title creates them, as before.
-/// Effective general pipeline worker count, accounting for `VICTORY_PIPELINE_WORKERS`.
-fn configured_workers() -> usize {
-    static WORKERS: OnceLock<usize> = OnceLock::new();
-    *WORKERS.get_or_init(|| {
-        worker_count(
-            std::env::var("VICTORY_PIPELINE_WORKERS")
-                .ok()
-                .and_then(|v| v.trim().parse().ok()),
-            std::thread::available_parallelism().map_or(2, |n| n.get()),
-        )
-    })
-}
-
-/// Maximum concurrent slow `EARLY` compiles for `workers` general workers: at most
-/// one quarter of the active pool and strictly fewer than `workers` when `workers > 1`
-/// so slow background Wave64/RT compiles never starve live `REQUESTED` pipelines.
-fn slow_limit_for(workers: usize) -> usize {
-    let quarter = (workers / 4).max(1);
-    if workers > 1 {
-        quarter.min(workers - 1)
-    } else {
-        1
-    }
-}
-
 fn slow_limit() -> usize {
     static LIMIT: OnceLock<usize> = OnceLock::new();
     *LIMIT.get_or_init(|| {
         if std::env::var_os("VICTORY_PIPELINE_SLOW").is_some_and(|v| v == "0") {
             usize::MAX
         } else {
-            slow_limit_for(configured_workers())
+            (worker_count(None, std::thread::available_parallelism().map_or(2, |n| n.get())) / 4).max(1)
         }
     })
 }
@@ -746,7 +696,7 @@ struct Queue {
     /// never stall behind graphics screen passes or early prewarm work.
     compute: VecDeque<Arc<Pending>>,
     /// Requested passes over the screen: before regular graphics, and taken by
-    /// [`SCREEN_WORKERS`] alongside [`Queue::compute`].
+    /// [`screen_worker_count`] alongside [`Queue::compute`].
     screen: VecDeque<Arc<Pending>>,
     early: VecDeque<Arc<Pending>>,
     /// Those of the early ones known to take long, and how many of them are
@@ -854,7 +804,18 @@ fn start(p: &Arc<Pending>, priority: u8) {
 /// Workers that make requested compute and screen passes alone, besides the
 /// general workers (idle at 0% CPU when the compute/screen queues are empty,
 /// and parallelize bursts of new compute shaders immediately on arrival).
-const SCREEN_WORKERS: usize = 4;
+/// Capped to 1 on <=12-thread CPUs by default (`VICTORY_SCREEN_WORKERS` overrides)
+/// so cold city shader compiles never starve RAGE9 streaming or list threads.
+fn screen_worker_count(processors: usize) -> usize {
+    match std::env::var("VICTORY_SCREEN_WORKERS")
+        .ok()
+        .and_then(|v| v.trim().parse::<usize>().ok())
+    {
+        Some(n) => n.min(16),
+        None if processors <= 12 => 1,
+        None => 4,
+    }
+}
 
 fn next(screens_only: bool) -> Arc<Pending> {
     let mut queue = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
@@ -882,9 +843,15 @@ fn workers() -> bool {
     static RUNNING: OnceLock<bool> = OnceLock::new();
     *RUNNING.get_or_init(|| {
         let mut running = false;
-        let workers = configured_workers();
-        tracing::info!(workers, slow_limit = slow_limit(), "pipeline workers");
-        let screens = if screens_first() { SCREEN_WORKERS } else { 0 };
+        let processors = std::thread::available_parallelism().map_or(2, |n| n.get());
+        let workers = worker_count(
+            std::env::var("VICTORY_PIPELINE_WORKERS")
+                .ok()
+                .and_then(|v| v.trim().parse().ok()),
+            processors,
+        );
+        let screens = if screens_first() { screen_worker_count(processors) } else { 0 };
+        tracing::info!(workers, screens, "pipeline workers");
         guard_start();
         for i in 0..workers + screens {
             if spawn_worker(i >= workers) {
@@ -895,31 +862,35 @@ fn workers() -> bool {
     })
 }
 
-/// 16 MiB worker stack prevents `amdxc64.dll` stack overflows during deep Wave64
-/// compute shader compilation on RDNA2/RDNA3/RDNA4 without wasting 16 GB RAM commit.
-const WORKER_STACK_BYTES: usize = 16 << 20;
-
 /// Starts one worker: one for passes over the screen alone, or one of the
 /// others.
 fn spawn_worker(screens_only: bool) -> bool {
     let slot = NEXT_SLOT.fetch_add(1, Ordering::Relaxed);
     let spawned = std::thread::Builder::new()
         .name(format!("victory-pipelines-{slot}"))
-        .stack_size(WORKER_STACK_BYTES)
         .spawn(move || {
             WORKER_SLOT.set(slot);
             // Below the title's own threads (loading, recording),
             // and the streaming one, which is below normal itself
             // (`VICTORY_PIPELINE_LOWEST=0`: level with it, as before).
-            let lowest = !screens_only && std::env::var_os("VICTORY_PIPELINE_LOWEST").is_none_or(|v| v != "0");
+            let allow_lowest = std::env::var_os("VICTORY_PIPELINE_LOWEST").is_none_or(|v| v != "0");
+            let mut now_lowest = !screens_only && allow_lowest;
             // SAFETY: a plain call on our own thread.
             unsafe {
                 use windows::Win32::System::Threading::*;
-                let priority = if lowest { THREAD_PRIORITY_LOWEST } else { THREAD_PRIORITY_BELOW_NORMAL };
+                let priority = if now_lowest { THREAD_PRIORITY_LOWEST } else { THREAD_PRIORITY_BELOW_NORMAL };
                 let _ = SetThreadPriority(GetCurrentThread(), priority);
             }
             loop {
                 let p = next(screens_only);
+                if screens_only && allow_lowest && !now_lowest && crate::frame::current() >= 180 {
+                    now_lowest = true;
+                    // SAFETY: a plain call on our own thread.
+                    unsafe {
+                        use windows::Win32::System::Threading::*;
+                        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
+                    }
+                }
                 {
                     // (If the compiler crashes in here this thread never
                     // returns: `lost` does what follows for it.)
@@ -1077,55 +1048,5 @@ mod tests {
         assert!(Arc::ptr_eq(&queue.pop(true, 1).unwrap(), &screen));
         assert!(queue.pop(true, 1).is_none());
         assert!(Arc::ptr_eq(&queue.pop(false, 1).unwrap(), &world));
-    }
-
-    #[test]
-    fn slow_limit_leaves_workers_for_requested_pipelines() {
-        assert_eq!(slow_limit_for(1), 1);
-        assert_eq!(slow_limit_for(2), 1);
-        assert_eq!(slow_limit_for(4), 1);
-        assert_eq!(slow_limit_for(8), 2);
-        assert_eq!(slow_limit_for(16), 4);
-    }
-
-    #[test]
-    fn bvh_only_trace_matches_ray_binning_and_excludes_ambient_and_voxels() {
-        let make = |stage: &'static str, payload: &[u8]| vec![super::super::shader(stage, payload)];
-        assert!(bvh_only_trace(&make("compute", b"CS_ScreenProbes_TraceRays_BVH")));
-        assert!(bvh_only_trace(&make("compute", b"CS_ScreenProbes_GenerateRayBins")));
-        assert!(bvh_only_trace(&make("compute", b"CS_ScreenProbes_EvaluateRayRequests_RayBinning")));
-        assert!(bvh_only_trace(&make("compute", b"CS_IrradianceCache_Shade_0")));
-        assert!(bvh_only_trace(&make("compute", b"CS_RaytraceVBuffer_Main")));
-        assert!(!bvh_only_trace(&make("compute", b"CS_RaytraceVBuffer_Voxels")));
-        assert!(!bvh_only_trace(&make("compute", b"CS_RaytraceVBuffer_Fallback")));
-        assert!(!bvh_only_trace(&make("compute", b"CS_ScreenProbes_TemporalResolve_0")));
-        assert!(!bvh_only_trace(&make("compute", b"CS_ComputeBlendshapeMappings")));
-        assert!(!bvh_only_trace(&make("pixel", b"PS_CS_ScreenProbes_GenerateRayBins")));
-    }
-
-    #[test]
-    fn mesh_pipeline_is_not_classified_as_screen_pass() {
-        let mut g = GraphicsState::default();
-        g.targets.NumRenderTargets = 1;
-        g.topology = windows::Win32::Graphics::Direct3D12::D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
-        g.depth.DepthEnable = false.into();
-        g.depth.StencilEnable = false.into();
-        assert!(g.screen_pass());
-
-        let vs_ps = vec![
-            super::super::shader("vertex", b"vs-screen-test"),
-            super::super::shader("pixel", b"ps-screen-test"),
-        ];
-        let ms_ps = vec![
-            super::super::shader("mesh", b"ms-not-screen-test"),
-            super::super::shader("pixel", b"ps-screen-test"),
-        ];
-        assert!(Pending::new(vs_ps, Some(Box::new(GraphicsState {
-            targets: g.targets,
-            topology: g.topology,
-            depth: g.depth,
-            ..Default::default()
-        }))).screen);
-        assert!(!Pending::new(ms_ps, Some(Box::new(g))).screen);
     }
 }

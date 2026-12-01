@@ -584,13 +584,7 @@ unsafe fn report(what: &str, info: *const EXCEPTION_POINTERS, to_file: bool) {
     let code = record.ExceptionCode;
     let at = record.ExceptionAddress as usize;
     let p = record.ExceptionInformation;
-    let detail = if code as u32 == crate::watchdog::STATUS_SYSTEM_INTEGRITY_POLICY_VIOLATION {
-        crate::watchdog::diagnose_image_load_error(
-            std::path::Path::new(r"cache\images\victory-image-*.dll"),
-            code as u32,
-        )
-        .unwrap_or_default()
-    } else if code == EXCEPTION_ACCESS_VIOLATION {
+    let detail = if code == EXCEPTION_ACCESS_VIOLATION {
         let kind = match p[0] {
             0 => "read",
             1 => "write",

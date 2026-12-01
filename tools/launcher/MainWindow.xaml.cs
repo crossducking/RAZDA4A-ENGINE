@@ -72,11 +72,6 @@ public partial class MainWindow : Window
         foreach (var p in EnvCatalog.Profiles)
             CmbProfile.Items.Add(p.Title);
 
-        // Engine settings.xml profile combo
-        CmbEngineSettings.Items.Clear();
-        foreach (var ep in SettingsXmlService.Profiles)
-            CmbEngineSettings.Items.Add(ep.Title);
-
         // About panel
         TxtAboutWave.Text =
             $"Root folder : {_rootDir}\r\n" +
@@ -105,22 +100,17 @@ public partial class MainWindow : Window
         CmbProfile.SelectedIndex = idx >= 0 ? idx : 0;
         ChkFrameGen.IsChecked = prefs.FrameGen;
         ChkSkipIntro.IsChecked = prefs.SkipIntro;
-        int engIdx = Array.FindIndex(SettingsXmlService.Profiles, p => p.Key.Equals(prefs.EngineSettingsProfile, StringComparison.OrdinalIgnoreCase));
-        CmbEngineSettings.SelectedIndex = engIdx >= 0 ? engIdx : 0;
         UpdateProfileBlurb();
-        UpdateEngineSettingsStatus();
         ValidateHomeState();
     }
 
     private LauncherPrefs CurrentPrefs()
     {
         int idx = Math.Clamp(CmbProfile.SelectedIndex, 0, EnvCatalog.Profiles.Length - 1);
-        int engIdx = Math.Clamp(CmbEngineSettings.SelectedIndex, 0, SettingsXmlService.Profiles.Length - 1);
         return new LauncherPrefs(
             Profile: EnvCatalog.Profiles[idx].Key,
             FrameGen: ChkFrameGen.IsChecked == true,
-            SkipIntro: ChkSkipIntro.IsChecked == true,
-            EngineSettingsProfile: SettingsXmlService.Profiles[engIdx].Key
+            SkipIntro: ChkSkipIntro.IsChecked == true
         );
     }
 
@@ -132,19 +122,15 @@ public partial class MainWindow : Window
         _custom.HudlessFg = ChkCustHudless.IsChecked == true;
         _custom.OverlayEnabled = ChkCustOverlay.IsChecked == true;
         _custom.OverlayCorner = (CmbCustCorner.SelectedItem as ComboBoxItem)?.Content?.ToString() ?? "top-right";
-        _custom.FilePhysical = (CmbCustFilePhys.SelectedItem as ComboBoxItem)?.Content?.ToString() ?? "auto";
-        _custom.PipelineWorkers = int.TryParse((CmbCustPipeWorkers.SelectedItem as ComboBoxItem)?.Content?.ToString(), out var pw) ? pw : 4;
-        _custom.ThinThreads = int.TryParse((CmbCustThinThreads.SelectedItem as ComboBoxItem)?.Content?.ToString(), out var tt) ? tt : 4;
-        _custom.JoinParts = int.TryParse((CmbCustJoinParts.SelectedItem as ComboBoxItem)?.Content?.ToString(), out var jp) ? jp : 16;
+        _custom.FilePhysical = (CmbCustFilePhys.SelectedItem as ComboBoxItem)?.Content?.ToString() ?? "1";
+        _custom.PipelineWorkers = int.TryParse((CmbCustPipeWorkers.SelectedItem as ComboBoxItem)?.Content?.ToString(), out var pw) ? pw : 2;
+        _custom.ThinThreads = int.TryParse((CmbCustThinThreads.SelectedItem as ComboBoxItem)?.Content?.ToString(), out var tt) ? tt : 5;
+        _custom.JoinParts = int.TryParse((CmbCustJoinParts.SelectedItem as ComboBoxItem)?.Content?.ToString(), out var jp) ? jp : 12;
         _custom.SubmitFrames = int.TryParse((CmbCustSubmit.SelectedItem as ComboBoxItem)?.Content?.ToString(), out var sf) ? sf : 2;
         _custom.HelperPriority = ChkCustHelperPrio.IsChecked == true;
         _custom.PortDescriptors = ChkCustPortDesc.IsChecked == true;
         _custom.HeapRecheck = ChkCustHeapRecheck.IsChecked == true;
         _custom.LaneCore = ChkCustLaneCore.IsChecked == true;
-        var waitStr = (CmbCustPipeWait.SelectedItem as ComboBoxItem)?.Content?.ToString() ?? "";
-        _custom.PipelineWaitMs = int.TryParse(waitStr, out var wm) ? wm : null;
-        _custom.ExperimentalCbv = ChkCustCbv.IsChecked == true;
-        _custom.InvertMouseY = ChkCustInvertMouseY.IsChecked == true;
         return _custom;
     }
 
@@ -249,43 +235,7 @@ public partial class MainWindow : Window
     private void UpdateProfileBlurb()
     {
         int idx = Math.Clamp(CmbProfile.SelectedIndex, 0, EnvCatalog.Profiles.Length - 1);
-        string blurb = EnvCatalog.Profiles[idx].Blurb;
-        if (EnvCatalog.Profiles[idx].Key == "safe" && _hw.VramGb >= 13.5)
-        {
-            blurb += $" WARNING: Detected {_hw.VramGb:0.#} GB VRAM! Safe Mode forces 8 GB limits (768 MB buffers / 74% room) which causes severe FPS drops and missing textures on 16 GB GPUs. Switch to Balanced or Wave 14.1 Ultra!";
-        }
-        TxtProfileBlurb.Text = blurb;
-    }
-
-    private void CmbEngineSettings_SelectionChanged(object sender, SelectionChangedEventArgs e)
-    {
-        if (!_loadingUi)
-        {
-            var prefs = CurrentPrefs();
-            SavePrefsQuietly();
-            var res = SettingsXmlService.Sync(_rootDir, prefs.EngineSettingsProfile);
-            TxtEngineSettingsStatus.Text = res.Message;
-            BtnRestoreSettingsXml.IsEnabled = SettingsXmlService.HasAnyBackup(_rootDir);
-        }
-        else
-        {
-            UpdateEngineSettingsStatus();
-        }
-    }
-
-    private void UpdateEngineSettingsStatus()
-    {
-        int engIdx = Math.Clamp(CmbEngineSettings.SelectedIndex, 0, SettingsXmlService.Profiles.Length - 1);
-        TxtEngineSettingsStatus.Text = SettingsXmlService.Profiles[engIdx].Blurb;
-        BtnRestoreSettingsXml.IsEnabled = SettingsXmlService.HasAnyBackup(_rootDir);
-    }
-
-    private void BtnRestoreSettingsXml_Click(object sender, RoutedEventArgs e)
-    {
-        var res = SettingsXmlService.RestoreBackups(_rootDir);
-        CmbEngineSettings.SelectedIndex = 0;
-        TxtEngineSettingsStatus.Text = res.Message;
-        BtnRestoreSettingsXml.IsEnabled = SettingsXmlService.HasAnyBackup(_rootDir);
+        TxtProfileBlurb.Text = EnvCatalog.Profiles[idx].Blurb;
     }
 
     private void PrefsControl_Changed(object sender, RoutedEventArgs e) => SavePrefsQuietly();
@@ -313,12 +263,6 @@ public partial class MainWindow : Window
 
         ConfigStore.WriteConfigBat(_rootDir, gameExe);
         ConfigStore.WritePrefs(_rootDir, prefs);
-        if (!string.Equals(prefs.EngineSettingsProfile, "default", StringComparison.OrdinalIgnoreCase))
-        {
-            var syncRes = SettingsXmlService.Sync(_rootDir, prefs.EngineSettingsProfile);
-            TxtEngineSettingsStatus.Text = syncRes.Message;
-            BtnRestoreSettingsXml.IsEnabled = SettingsXmlService.HasAnyBackup(_rootDir);
-        }
         var env = EnvCatalog.BuildLaunchEnv(_rootDir, gameDir, prefs, CurrentCustom());
 
         BtnLaunch.IsEnabled = false;
@@ -390,8 +334,7 @@ public partial class MainWindow : Window
         try
         {
             var gameDir = Path.GetDirectoryName(Path.GetFullPath(TxtHomeGameExe.Text.Trim())) ?? "";
-            var launchEnv = EnvCatalog.BuildLaunchEnv(_rootDir, gameDir, CurrentPrefs(), CurrentCustom());
-            int code = await ProcessRunner.RunWarmShadersAsync(_rootDir, gameDir, launchEnv, line =>
+            int code = await ProcessRunner.RunWarmShadersAsync(_rootDir, gameDir, line =>
             {
                 Dispatcher.Invoke(() =>
                 {
@@ -472,9 +415,6 @@ public partial class MainWindow : Window
             ChkCustPortDesc.IsChecked = loaded.PortDescriptors;
             ChkCustHeapRecheck.IsChecked = loaded.HeapRecheck;
             ChkCustLaneCore.IsChecked = loaded.LaneCore;
-            SelectComboValue(CmbCustPipeWait, loaded.PipelineWaitMs?.ToString() ?? "(default 500 ms)");
-            ChkCustCbv.IsChecked = loaded.ExperimentalCbv;
-            ChkCustInvertMouseY.IsChecked = loaded.InvertMouseY;
         }
         catch (Exception ex)
         {
@@ -514,17 +454,14 @@ public partial class MainWindow : Window
         ChkCustOverlay.IsChecked = true;
         CmbCustCorner.SelectedIndex = 0;
         CmbCustFilePhys.SelectedIndex = 0;
-        CmbCustPipeWorkers.SelectedIndex = 1;
-        CmbCustThinThreads.SelectedIndex = 0;
-        CmbCustJoinParts.SelectedIndex = 2;
+        CmbCustPipeWorkers.SelectedIndex = 0;
+        CmbCustThinThreads.SelectedIndex = 1;
+        CmbCustJoinParts.SelectedIndex = 1;
         CmbCustSubmit.SelectedIndex = 1;
         ChkCustHelperPrio.IsChecked = true;
         ChkCustPortDesc.IsChecked = true;
-        ChkCustHeapRecheck.IsChecked = true;
-        ChkCustLaneCore.IsChecked = false;
-        CmbCustPipeWait.SelectedIndex = 0;
-        ChkCustCbv.IsChecked = false;
-        ChkCustInvertMouseY.IsChecked = false;
+        ChkCustHeapRecheck.IsChecked = false;
+        ChkCustLaneCore.IsChecked = true;
     }
 
     private void BtnBackupSaves_Click(object sender, RoutedEventArgs e)

@@ -114,18 +114,6 @@
                             <TextBlock Text="Fast-forwards startup Bink clips to their last frame before 3D gameplay starts. Leaves in-game cutscenes and videos untouched."
                                        Foreground="{StaticResource TextMuted}" FontSize="11.5" TextWrapping="Wrap" Margin="22,2,0,12"/>
 
-                            <TextBlock Text="Engine Graphics Profile (settings.xml)" FontWeight="SemiBold" Margin="0,2,0,6"/>
-                            <Grid>
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="*"/>
-                                    <ColumnDefinition Width="Auto"/>
-                                </Grid.ColumnDefinitions>
-                                <ComboBox x:Name="CmbEngineSettings" Grid.Column="0" SelectionChanged="CmbEngineSettings_SelectionChanged"/>
-                                <Button x:Name="BtnRestoreSettingsXml" Grid.Column="1" Content="Restore .bak" Style="{StaticResource SecondaryButton}"
-                                        Margin="8,0,0,0" Click="BtnRestoreSettingsXml_Click"/>
-                            </Grid>
-                            <TextBlock x:Name="TxtEngineSettingsStatus" Foreground="{StaticResource TextMuted}" FontSize="11.5" TextWrapping="Wrap" Margin="0,4,0,12"/>
-
                             <CheckBox x:Name="ChkShowConsole" Content="Show runtime console window while playing" IsChecked="True"/>
                         </StackPanel>
                     </Border>
@@ -198,36 +186,33 @@
                                     </ComboBox>
                                 </Grid>
 
-                                <TextBlock Text="Input (Keyboard &amp; Mouse)" FontWeight="SemiBold" Foreground="{StaticResource Accent}" Margin="0,8,0,8"/>
-                                <CheckBox x:Name="ChkCustInvertMouseY" Content="Invert Mouse Y Axis (VICTORY_MOUSE_INVERT_Y=1)" Tag="VICTORY_MOUSE_INVERT_Y" Margin="0,0,0,10" MouseEnter="Setting_Hover" GotFocus="Setting_Hover"/>
-
                                 <TextBlock Text="Memory &amp; CPU" FontWeight="SemiBold" Foreground="{StaticResource Accent}" Margin="0,8,0,8"/>
                                 <Grid Margin="0,0,0,8">
                                     <Grid.ColumnDefinitions><ColumnDefinition Width="210"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-                                    <TextBlock Text="File-Physical Memory (NVMe)" VerticalAlignment="Center"/>
+                                    <TextBlock Text="Sparse File-Physical (NVMe)" VerticalAlignment="Center"/>
                                     <ComboBox x:Name="CmbCustFilePhys" Grid.Column="1" SelectedIndex="0" Tag="VICTORY_FILE_PHYSICAL" MouseEnter="Setting_Hover" GotFocus="Setting_Hover">
-                                        <ComboBoxItem Content="auto"/><ComboBoxItem Content="1"/><ComboBoxItem Content="0"/>
+                                        <ComboBoxItem Content="1"/><ComboBoxItem Content="auto"/><ComboBoxItem Content="0"/>
                                     </ComboBox>
                                 </Grid>
                                 <Grid Margin="0,0,0,8">
                                     <Grid.ColumnDefinitions><ColumnDefinition Width="210"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
                                     <TextBlock Text="Pipeline Workers" VerticalAlignment="Center"/>
-                                    <ComboBox x:Name="CmbCustPipeWorkers" Grid.Column="1" SelectedIndex="1" Tag="VICTORY_PIPELINE_WORKERS" MouseEnter="Setting_Hover" GotFocus="Setting_Hover">
+                                    <ComboBox x:Name="CmbCustPipeWorkers" Grid.Column="1" SelectedIndex="0" Tag="VICTORY_PIPELINE_WORKERS" MouseEnter="Setting_Hover" GotFocus="Setting_Hover">
                                         <ComboBoxItem Content="2"/><ComboBoxItem Content="4"/><ComboBoxItem Content="6"/>
                                     </ComboBox>
                                 </Grid>
                                 <Grid Margin="0,0,0,8">
                                     <Grid.ColumnDefinitions><ColumnDefinition Width="210"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
                                     <TextBlock Text="Thin Translation Threads" VerticalAlignment="Center"/>
-                                    <ComboBox x:Name="CmbCustThinThreads" Grid.Column="1" SelectedIndex="0" Tag="VICTORY_THIN_THREADS" MouseEnter="Setting_Hover" GotFocus="Setting_Hover">
-                                        <ComboBoxItem Content="4"/><ComboBoxItem Content="6"/><ComboBoxItem Content="8"/>
+                                    <ComboBox x:Name="CmbCustThinThreads" Grid.Column="1" SelectedIndex="1" Tag="VICTORY_THIN_THREADS" MouseEnter="Setting_Hover" GotFocus="Setting_Hover">
+                                        <ComboBoxItem Content="4"/><ComboBoxItem Content="5"/><ComboBoxItem Content="6"/><ComboBoxItem Content="8"/>
                                     </ComboBox>
                                 </Grid>
                                 <Grid Margin="0,0,0,8">
                                     <Grid.ColumnDefinitions><ColumnDefinition Width="210"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
                                     <TextBlock Text="Joined List Parts" VerticalAlignment="Center"/>
-                                    <ComboBox x:Name="CmbCustJoinParts" Grid.Column="1" SelectedIndex="2" Tag="VICTORY_JOIN_PARTS" MouseEnter="Setting_Hover" GotFocus="Setting_Hover">
-                                        <ComboBoxItem Content="8"/><ComboBoxItem Content="12"/><ComboBoxItem Content="16"/>
+                                    <ComboBox x:Name="CmbCustJoinParts" Grid.Column="1" SelectedIndex="1" Tag="VICTORY_JOIN_PARTS" MouseEnter="Setting_Hover" GotFocus="Setting_Hover">
+                                        <ComboBoxItem Content="8"/><ComboBoxItem Content="12"/>
                                     </ComboBox>
                                 </Grid>
                                 <Grid Margin="0,0,0,8">
@@ -239,20 +224,9 @@
                                 </Grid>
 
                                 <CheckBox x:Name="ChkCustHelperPrio" Content="Below-Normal Helper Priority" IsChecked="True" Tag="VICTORY_HELPER_PRIORITY" Margin="0,0,0,6" MouseEnter="Setting_Hover" GotFocus="Setting_Hover"/>
-                                <CheckBox x:Name="ChkCustPortDesc" Content="Descriptor Write Hooks (Port #2)" IsChecked="True" Tag="VICTORY_PORT_DESCRIPTORS" Margin="0,0,0,10" MouseEnter="Setting_Hover" GotFocus="Setting_Hover"/>
-
-                                <TextBlock Text="Experimental FPS Switches" FontWeight="SemiBold" Foreground="{StaticResource StatusWarn}" Margin="0,6,0,8"/>
-                                <CheckBox x:Name="ChkCustHeapRecheck" Content="Heap Recheck (uncheck = 0 for Wave 13 FPS)" IsChecked="True" Tag="VICTORY_HEAP_RECHECK" Margin="0,0,0,6" MouseEnter="Setting_Hover" GotFocus="Setting_Hover"/>
-                                <CheckBox x:Name="ChkCustLaneCore" Content="Pin Presenting Lane Core (VICTORY_LANE_CORE=1)" Tag="VICTORY_LANE_CORE" Margin="0,0,0,8" MouseEnter="Setting_Hover" GotFocus="Setting_Hover"/>
-                                <Grid Margin="0,0,0,8">
-                                    <Grid.ColumnDefinitions><ColumnDefinition Width="210"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-                                    <TextBlock Text="Pipeline Wait Budget (ms)" VerticalAlignment="Center"/>
-                                    <ComboBox x:Name="CmbCustPipeWait" Grid.Column="1" SelectedIndex="0" Tag="VICTORY_PIPELINE_WAIT_MS" MouseEnter="Setting_Hover" GotFocus="Setting_Hover">
-                                        <ComboBoxItem Content="(default 500 ms)"/><ComboBoxItem Content="16"/>
-                                        <ComboBoxItem Content="24"/><ComboBoxItem Content="100"/>
-                                    </ComboBox>
-                                </Grid>
-                                <CheckBox x:Name="ChkCustCbv" Content="Experimental CBV Port (PORT_CBV=1 / PLACE=1 / SHADOW=2)" Tag="VICTORY_PORT_CBV" MouseEnter="Setting_Hover" GotFocus="Setting_Hover"/>
+                                <CheckBox x:Name="ChkCustPortDesc" Content="Descriptor Write Hooks (Port #2)" IsChecked="True" Tag="VICTORY_PORT_DESCRIPTORS" Margin="0,0,0,6" MouseEnter="Setting_Hover" GotFocus="Setting_Hover"/>
+                                <CheckBox x:Name="ChkCustLaneCore" Content="Dedicated Submit Lane Core (VICTORY_LANE_CORE=1)" IsChecked="True" Tag="VICTORY_LANE_CORE" Margin="0,0,0,6" MouseEnter="Setting_Hover" GotFocus="Setting_Hover"/>
+                                <CheckBox x:Name="ChkCustHeapRecheck" Content="Heap Recheck (leave unchecked for best FPS)" IsChecked="False" Tag="VICTORY_HEAP_RECHECK" Margin="0,0,0,4" MouseEnter="Setting_Hover" GotFocus="Setting_Hover"/>
                             </StackPanel>
                         </Border>
                     </ScrollViewer>

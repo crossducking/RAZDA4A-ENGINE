@@ -191,11 +191,8 @@ fn claim(resource: This, first: u32, there: u64) -> Option<Taken> {
         way.push((copy.serial, None));
     }
     let mut starting = Starting(Some(copy.clone()));
-    let allow_compute_detile = crate::gpu_detile::on() && crate::gpu_detile::compute_queue_enabled();
     let prev = super::PICKING.replace(Some(there));
-    super::COPY_QUEUE_ONLY.set(!allow_compute_detile);
     let staging = super::staging(resource, &copy, first);
-    super::COPY_QUEUE_ONLY.set(false);
     super::PICKING.set(prev);
     let Some(staging) = staging.filter(|s| {
         !s.on_demand && s.first == s.level0 && !s.uploaded.load(Relaxed) && s.once.load(Relaxed)
@@ -349,102 +346,19 @@ impl Worker {
     }
 
     fn copy(&self, jobs: &[Arc<Job>], value: u64) -> windows::core::Result<()> {
-        let mut copy_jobs: Vec<&Arc<Job>> = Vec::with_capacity(jobs.len());
-        let mut detile_jobs: Vec<&Arc<Job>> = Vec::new();
-        for job in jobs {
-            if job.staging.gpu_detile {
-                detile_jobs.push(job);
-            } else {
-                copy_jobs.push(job);
+        // SAFETY: this worker's allocator and list, whose last submission has
+        // run; the jobs hold what the list names until after the wait.
+        unsafe {
+            self.allocator.Reset()?;
+            self.list.Reset(&self.allocator, None)?;
+            for job in jobs {
+                job.record(&self.list);
             }
-        }
-        let mut compute_fence = 0u64;
-        if !detile_jobs.is_empty()
-            && let Some(host) = crate::host::host()
-        {
-            let mut per_job_subjobs: Vec<Vec<crate::gpu_detile::SubresourceJob>> =
-                Vec::with_capacity(detile_jobs.len());
-            let mut per_job_indices: Vec<Vec<usize>> = Vec::with_capacity(detile_jobs.len());
-            let mut per_job_meta: Vec<(u64, bool)> = Vec::with_capacity(detile_jobs.len());
-            for job in &detile_jobs {
-                let s = &job.staging;
-                let n = s.footprints.len();
-                let mut subjobs = Vec::with_capacity(n);
-                let mut indices = Vec::with_capacity(n);
-                for (i, (footprint, &rows)) in s.footprints.iter().zip(&s.rows).enumerate() {
-                    let (mip, slice) = s.part(i);
-                    let row_pitch = footprint.Footprint.RowPitch;
-                    let depth_pitch = row_pitch.saturating_mul(rows);
-                    subjobs.push(crate::gpu_detile::SubresourceJob {
-                        mip,
-                        slice,
-                        dst_offset: footprint.Offset,
-                        row_pitch,
-                        depth_pitch,
-                        zero: false,
-                    });
-                    indices.push(i);
-                }
-                // SAFETY: live staging upload buffer.
-                let src_va = unsafe { s.buffer.GetGPUVirtualAddress() } + s.base;
-                let need_aliasing = crate::pool::on()
-                    && !s
-                        .gpu_detile_aliased
-                        .swap(true, std::sync::atomic::Ordering::AcqRel);
-                per_job_subjobs.push(subjobs);
-                per_job_indices.push(indices);
-                per_job_meta.push((src_va, need_aliasing));
-            }
-            let items: Vec<crate::gpu_detile::BatchItem<'_>> = detile_jobs
-                .iter()
-                .enumerate()
-                .map(|(idx, job)| {
-                    let s = &job.staging;
-                    let (src_va, need_aliasing) = per_job_meta[idx];
-                    crate::gpu_detile::BatchItem {
-                        layout: &s.layout,
-                        src_gpu_va: src_va,
-                        src_len: s.read as u64,
-                        dst_texture: &job.copy.texture,
-                        sub_offset: s.first - s.level0,
-                        footprints: &s.footprints,
-                        jobs: &per_job_subjobs[idx],
-                        indices: &per_job_indices[idx],
-                        linear_bytes: s.linear_bytes,
-                        need_aliasing,
-                    }
-                })
-                .collect();
-            if let Some(fence_val) = crate::gpu_detile::execute_compute_batch(host, &items, false) {
-                compute_fence = fence_val;
-            } else {
-                tracing::warn!(
-                    count = detile_jobs.len(),
-                    "uploads ahead: batched compute gpu_detile submission failed"
-                );
-            }
-        }
-        if !copy_jobs.is_empty() {
-            // SAFETY: this worker's allocator and list, whose last submission has
-            // run; the jobs hold what the list names until after the wait.
-            unsafe {
-                self.allocator.Reset()?;
-                self.list.Reset(&self.allocator, None)?;
-                for job in &copy_jobs {
-                    job.record(&self.list);
-                }
-                self.list.Close()?;
-                self.queue.ExecuteCommandLists(&[Some(self.list.cast()?)]);
-                self.queue.Signal(&self.fence, value)?;
-                // (Without an event: this waits.)
-                self.fence.SetEventOnCompletion(value, windows::Win32::Foundation::HANDLE::default())?;
-            }
-        }
-        if compute_fence > 0
-            && let Some(host) = crate::host::host()
-            && !crate::gpu_detile::wait_compute_fence(host, compute_fence)
-        {
-            tracing::warn!(compute_fence, "uploads ahead: compute gpu_detile fence wait failed");
+            self.list.Close()?;
+            self.queue.ExecuteCommandLists(&[Some(self.list.cast()?)]);
+            self.queue.Signal(&self.fence, value)?;
+            // (Without an event: this waits.)
+            self.fence.SetEventOnCompletion(value, windows::Win32::Foundation::HANDLE::default())?;
         }
         Ok(())
     }

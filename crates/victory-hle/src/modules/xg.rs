@@ -11,15 +11,11 @@
 // Title code passes pointers the real library would trust.
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
-#[cfg(windows)]
-use std::ffi::c_void;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use victory_formats::texture::{Dimension, Error, Layout, Swizzle, Texture, TextureDesc};
 
 use super::xasync::{E_INVALIDARG, E_NOTIMPL};
-#[cfg(windows)]
-use super::xg_oracle;
 use super::xgameruntime::{HRESULT, S_OK};
 use crate::{HleModule, hle_export};
 
@@ -48,45 +44,27 @@ const SWIZZLED: u32 = 0x100;
 const ROW_MAJOR: u32 = 1;
 const ALLOW_RENDER_TARGET: u32 = 1;
 const ALLOW_DEPTH_STENCIL: u32 = 2;
-const ALLOW_UNORDERED_ACCESS: u32 = 4;
 const TEXTURE_1D: u32 = 2;
-const TEXTURE_2D: u32 = 3;
 const TEXTURE_3D: u32 = 4;
 
-/// The mode the console's library picks for a description, verified across
-/// 60,480 combinations against the Scarlett `xg_xs.dll` (0 mismatches):
-/// - `ALLOW_DEPTH_STENCIL`: always `SW_64KB_Z_X` (0x118), even for 1D or layout 2;
-/// - `TEXTURE_1D`: `LINEAR` (0x100);
-/// - `layout == 2` (`64KB_UNDEFINED_SWIZZLE`): `SW_64KB_D` (0x10A);
-/// - `ALLOW_RENDER_TARGET` (unless `suggest_flags & 2 != 0`): `SW_64KB_R_X` (0x11B);
-/// - `TEXTURE_2D` with `ALLOW_UNORDERED_ACCESS`: `SW_64KB_R_X` (0x11B) when MSAA
-///   or mip-0 single-slice bytes > 64 KiB, else `SW_4KB_S_X` (0x115);
-/// - everything else (2D/3D SRV, 3D UAV): `SW_4KB_S` (0x105).
-fn suggested(desc: &ResourceDesc, suggest_flags: u32) -> Swizzle {
+/// The mode the console's library picks for a description: linear for 1D,
+/// the XOR render and depth modes for targets, else 4 KiB standard
+/// (`.ttpf` textures without a mode of their own use it).
+///
+/// shortcut: the rule of the library's older optimal-mode function (any
+/// size, 2D, 3D and cubes alike); `XGSuggestSwizzleMode` itself is newer
+/// than every copy we could check. Revisit if streamed textures come out
+/// scrambled.
+fn suggested(desc: &ResourceDesc) -> Swizzle {
     const LAYOUT_64KB_UNDEFINED: u32 = 2;
-    const NO_RT: u32 = 2;
-    if desc.flags & ALLOW_DEPTH_STENCIL != 0 {
-        Swizzle::SW_64KB_Z_X
-    } else if desc.dimension == TEXTURE_1D {
+    if desc.dimension == TEXTURE_1D {
         Swizzle::LINEAR
     } else if desc.layout == LAYOUT_64KB_UNDEFINED {
         Swizzle::SW_64KB_D
-    } else if desc.flags & ALLOW_RENDER_TARGET != 0 && suggest_flags & NO_RT == 0 {
+    } else if desc.flags & ALLOW_DEPTH_STENCIL != 0 {
+        Swizzle::SW_64KB_Z_X
+    } else if desc.flags & ALLOW_RENDER_TARGET != 0 {
         Swizzle::SW_64KB_R_X
-    } else if desc.dimension == TEXTURE_2D && desc.flags & ALLOW_UNORDERED_ACCESS != 0 {
-        if desc.samples > 1 {
-            Swizzle::SW_64KB_R_X
-        } else {
-            let (bpe, blk) = victory_formats::texture::format(desc.format)
-                .map_or((4u64, 1u64), |f| (u64::from(f.bytes), u64::from(f.block)));
-            let ew = desc.width.div_ceil(blk);
-            let eh = u64::from(desc.height).div_ceil(blk);
-            if ew.saturating_mul(eh).saturating_mul(bpe) > 65_536 {
-                Swizzle::SW_64KB_R_X
-            } else {
-                Swizzle::SW_4KB_S_X
-            }
-        }
     } else {
         Swizzle::SW_4KB_S
     }
@@ -96,26 +74,14 @@ fn suggested(desc: &ResourceDesc, suggest_flags: u32) -> Swizzle {
 /// result in the description's layout field.
 pub extern "system" fn XGSuggestSwizzleMode(
     desc: *const ResourceDesc,
-    flags: u32,
+    _flags: u32,
     out: *mut u32,
 ) -> HRESULT {
-    #[cfg(windows)]
-    let oracle = xg_oracle::get();
-    #[cfg(windows)]
-    if let Some(o) = oracle
-        && o.real
-    {
-        return o.suggest(desc, flags, out);
-    }
     // SAFETY: the title passes a description and room for the layout
     // (either may be null).
     match unsafe { (desc.as_ref(), out.as_mut()) } {
         (Some(desc), Some(out)) => {
-            *out = SWIZZLED | suggested(desc, flags).0;
-            #[cfg(windows)]
-            if let Some(o) = oracle {
-                o.compare_suggest(desc, *out);
-            }
+            *out = SWIZZLED | suggested(desc).0;
             S_OK
         }
         _ => E_INVALIDARG,
@@ -129,12 +95,6 @@ pub struct Computer {
     desc: ResourceDesc,
     mips: u32,
     texture: Texture,
-    /// The real library's computer for the same description when
-    /// `VICTORY_XG_DLL` asks for a comparison (else null), and its size.
-    #[cfg(windows)]
-    real: *mut c_void,
-    #[cfg(windows)]
-    real_size: u64,
 }
 
 type This = *mut Computer;
@@ -148,27 +108,12 @@ pub extern "system" fn XGCreateTextureComputer(
     desc: *const ResourceDesc,
     out: *mut This,
 ) -> HRESULT {
-    #[cfg(windows)]
-    let oracle = xg_oracle::get();
-    #[cfg(windows)]
-    if let Some(o) = oracle
-        && o.real
-    {
-        return o.create(desc, out.cast());
-    }
     // SAFETY: the title passes a description and room for a pointer.
     let (Some(&desc), false) = (unsafe { desc.as_ref() }, out.is_null()) else {
         return E_INVALIDARG;
     };
-    #[cfg(windows)]
-    let real = oracle.map_or(std::ptr::null_mut(), |o| o.computer(&desc));
     let Some(texture) = texture(&desc) else {
         tracing::warn!(?desc, "no texture layout");
-        #[cfg(windows)]
-        if let Some(o) = oracle {
-            o.compare_layout(&desc, None, real);
-            o.release(real);
-        }
         return E_INVALIDARG;
     };
     tracing::debug!(
@@ -186,47 +131,10 @@ pub extern "system" fn XGCreateTextureComputer(
         desc,
         mips,
         texture,
-        #[cfg(windows)]
-        real,
-        #[cfg(windows)]
-        real_size: 0,
     });
-    let this = Box::into_raw(computer);
-    #[cfg(windows)]
-    if let Some(o) = oracle {
-        compare_layouts(o, this, &desc);
-    }
     // SAFETY: checked non-null.
-    unsafe { out.write(this) };
+    unsafe { out.write(Box::into_raw(computer)) };
     S_OK
-}
-
-/// Our layout of a new computer against the real library's, which also
-/// gives the size of scratch memory the real copies need.
-#[cfg(windows)]
-fn compare_layouts(o: &xg_oracle::Oracle, this: This, desc: &ResourceDesc) {
-    // SAFETY: plain data, filled by the call.
-    let mut ours: Box<LayoutOut> = Box::new(unsafe { std::mem::zeroed() });
-    layout(this, &mut *ours);
-    // SAFETY: `this` was just made and is not yet shared.
-    let real = unsafe { (*this).real };
-    o.compare_layout(desc, Some(&ours), real);
-    if real.is_null() {
-        return;
-    }
-    // SAFETY: plain data, filled by the call.
-    let mut theirs: Box<LayoutOut> = Box::new(unsafe { std::mem::zeroed() });
-    // SAFETY: a live real computer and room for its layout.
-    let hr = unsafe {
-        xg_oracle::slot::<extern "system" fn(*mut c_void, *mut LayoutOut) -> HRESULT>(
-            real,
-            xg_oracle::SLOT_LAYOUT,
-        )(real, &mut *theirs)
-    };
-    if hr == S_OK {
-        // SAFETY: just made, not yet shared.
-        unsafe { (*this).real_size = theirs.size };
-    }
 }
 
 fn texture(desc: &ResourceDesc) -> Option<Texture> {
@@ -237,10 +145,8 @@ fn texture(desc: &ResourceDesc) -> Option<Texture> {
         _ => return None,
     };
     let swizzle = match desc.layout {
-        0 => suggested(desc, 0),
+        0 => suggested(desc),
         ROW_MAJOR => Swizzle::LINEAR,
-        2 => Swizzle::SW_64KB_D,
-        3 => Swizzle::SW_64KB_S,
         l if l & !0xff == SWIZZLED => Swizzle(l & 0xff),
         _ => return None,
     };
@@ -381,11 +287,7 @@ extern "system" fn release(this: This) -> u32 {
     if left == 0 {
         // SAFETY: made by `Box::into_raw` in `XGCreateTextureComputer`; the
         // last reference is gone.
-        let c = unsafe { Box::from_raw(this) };
-        #[cfg(windows)]
-        if let Some(o) = xg_oracle::get() {
-            o.release(c.real);
-        }
+        drop(unsafe { Box::from_raw(this) });
     }
     left
 }
@@ -502,61 +404,8 @@ extern "system" fn copy_into(
         .tile(tiled, a.mip, a.slice, linear, row as usize, depth as usize);
     if r.is_err() {
         tracing::warn!(?r, desc = ?c.desc, subresource, "copy into a texture failed");
-    } else {
-        #[cfg(windows)]
-        if !c.real.is_null()
-            && let Some(o) = xg_oracle::get()
-            && o.check_copy(&c.desc, subresource)
-        {
-            compare_copy(o, c, &a, plane, subresource, linear, row, depth);
-        }
     }
     result(r)
-}
-
-/// The same copy through our layout and the real library, into scratch
-/// memory, compared byte for byte.
-#[cfg(windows)]
-#[allow(clippy::too_many_arguments)]
-fn compare_copy(
-    o: &xg_oracle::Oracle,
-    c: &Computer,
-    a: &CopyArgs<'_>,
-    plane: u32,
-    subresource: u32,
-    linear: &[u8],
-    row: u32,
-    depth: u32,
-) {
-    let offset = c.texture.planes[plane as usize].offset as usize;
-    let mut ours = vec![0u8; a.tiled];
-    let mut theirs = vec![0u8; a.tiled.max(c.real_size as usize) + 4096];
-    let r = a.layout.tile(
-        &mut ours[offset..],
-        a.mip,
-        a.slice,
-        linear,
-        row as usize,
-        depth as usize,
-    );
-    // SAFETY: a live real computer; scratch memory holds the whole texture
-    // as the real library sizes it.
-    let hr = unsafe {
-        xg_oracle::slot::<xg_oracle::CopyInto>(c.real, xg_oracle::SLOT_COPY_INTO)(
-            c.real,
-            theirs.as_mut_ptr(),
-            plane,
-            subresource,
-            linear.as_ptr(),
-            row,
-            depth,
-        )
-    };
-    if r.is_ok() && hr == S_OK {
-        o.report_copy(&c.desc, subresource, &ours, &theirs[..a.tiled]);
-    } else {
-        tracing::warn!(?r, hr = format_args!("{:#x}", hr as u32), desc = ?c.desc, subresource, "xg oracle: copy refused");
-    }
 }
 
 /// `(linear, plane, subresource, sample, tiled base, row pitch, depth
@@ -597,7 +446,6 @@ extern "system" fn copy_from(
 }
 
 #[repr(C)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PackedMips {
     pub standard: u8,
     pub packed: u8,
@@ -606,7 +454,6 @@ pub struct PackedMips {
 }
 
 #[repr(C)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SubresourceTiling {
     pub width: u32,
     pub height: u16,
@@ -623,7 +470,7 @@ const TILE: u64 = 64 << 10;
 /// every slice in turn. With a tail the console's library lists two slices
 /// at most and zeroes all but the first; so do we (the title reads slice 0
 /// only).
-extern "system" fn tiling_ours(
+extern "system" fn tiling(
     this: This,
     tiles: *mut u32,
     packed: *mut PackedMips,
@@ -692,111 +539,6 @@ extern "system" fn tiling_ours(
         }
     }
     S_OK
-}
-
-/// Slot 0x50 as the title calls it: ours, then the real library's answer
-/// to the same question compared when a comparison is on.
-extern "system" fn tiling(
-    this: This,
-    tiles: *mut u32,
-    packed: *mut PackedMips,
-    shape: *mut [u32; 3],
-    count: *mut u32,
-    first: u32,
-    out: *mut SubresourceTiling,
-) -> HRESULT {
-    // SAFETY: null or room for the count.
-    #[cfg(windows)]
-    let room = unsafe { count.as_ref().copied() }.unwrap_or(0);
-    let hr = tiling_ours(this, tiles, packed, shape, count, first, out);
-    #[cfg(windows)]
-    {
-        let c = computer(this);
-        if let Some(o) = xg_oracle::get()
-            && !c.real.is_null()
-        {
-            compare_tiling(o, c, room, first);
-        }
-    }
-    hr
-}
-
-#[cfg(windows)]
-const NO_TILING: SubresourceTiling = SubresourceTiling {
-    width: 0,
-    height: 0,
-    depth: 0,
-    start: 0,
-};
-#[cfg(windows)]
-const NO_PACKED: PackedMips = PackedMips {
-    standard: 0,
-    packed: 0,
-    tiles: 0,
-    start: 0,
-};
-
-/// Everything slot 0x50 reports for one question.
-#[cfg(windows)]
-type TilingAnswer = (HRESULT, u32, PackedMips, [u32; 3], Vec<SubresourceTiling>);
-#[cfg(windows)]
-type TilingAsk<'a> = &'a dyn Fn(
-    *mut u32,
-    *mut PackedMips,
-    *mut [u32; 3],
-    *mut u32,
-    *mut SubresourceTiling,
-) -> HRESULT;
-
-#[cfg(windows)]
-fn tiling_answer(ask: TilingAsk<'_>, room: u32) -> TilingAnswer {
-    let (mut tiles, mut packed, mut shape, mut n) = (0u32, NO_PACKED, [0u32; 3], room);
-    let mut out = vec![NO_TILING; room as usize];
-    let hr = ask(
-        &mut tiles,
-        &mut packed,
-        &mut shape,
-        &mut n,
-        out.as_mut_ptr(),
-    );
-    out.truncate((n as usize).min(room as usize));
-    (hr, tiles, packed, shape, out)
-}
-
-/// Slot 0x50 of ours and of the real library for the same question,
-/// reported once per description when they differ.
-#[cfg(windows)]
-fn compare_tiling(o: &xg_oracle::Oracle, c: &Computer, room: u32, first: u32) {
-    let this = std::ptr::from_ref(c).cast_mut();
-    let ours = tiling_answer(
-        &|t, p, s, n, out| tiling_ours(this, t, p, s, n, first, out),
-        room,
-    );
-    let theirs = tiling_answer(
-        &|t, p, s, n, out| {
-            // SAFETY: a live real computer and room for every output.
-            unsafe {
-                xg_oracle::slot::<xg_oracle::Tiling>(c.real, xg_oracle::SLOT_TILING)(
-                    c.real,
-                    t,
-                    p.cast(),
-                    s,
-                    n,
-                    first,
-                    out.cast(),
-                )
-            }
-        },
-        room,
-    );
-    let what = if ours.0 != theirs.0 {
-        format!("hr ours {:#x} real {:#x}", ours.0 as u32, theirs.0 as u32)
-    } else if ours.0 != S_OK || ours == theirs {
-        return;
-    } else {
-        format!("ours {ours:?} real {theirs:?}")
-    };
-    o.report_tiling(&c.desc, &what);
 }
 
 /// Slot 0x30 `(plane, mip, x, y, z or slice, sample, bit position)`: an
@@ -920,32 +662,14 @@ mod tests {
         let mut d = desc(256, 256, 1, 98, 0);
         assert_eq!(XGSuggestSwizzleMode(&d, 0, &mut out), S_OK);
         assert_eq!(out, 0x105);
-        // Small 2D UAV (<= 64 KiB mip-0 slice) -> SW_4KB_S_X; large (> 64 KiB) -> SW_64KB_R_X.
-        d.flags = ALLOW_UNORDERED_ACCESS;
-        assert_eq!(XGSuggestSwizzleMode(&d, 0, &mut out), S_OK);
-        assert_eq!(out, 0x115);
-        d.width = 512;
-        d.height = 512;
-        assert_eq!(XGSuggestSwizzleMode(&d, 0, &mut out), S_OK);
-        assert_eq!(out, 0x11b);
-        d.width = 256;
-        d.height = 256;
         d.flags = ALLOW_RENDER_TARGET;
         XGSuggestSwizzleMode(&d, 0, &mut out);
         assert_eq!(out, 0x11b);
-        // Layout 2 (64KB_UNDEFINED_SWIZZLE) -> SW_64KB_D unless depth-stencil.
-        d.layout = 2;
-        XGSuggestSwizzleMode(&d, 0, &mut out);
-        assert_eq!(out, 0x10a);
         d.flags = ALLOW_DEPTH_STENCIL;
         XGSuggestSwizzleMode(&d, 0, &mut out);
         assert_eq!(out, 0x118);
-        // Depth-stencil takes priority even on 1D; non-depth 1D is always LINEAR.
+        // A 1D texture has no tiled layout, whatever its use.
         d.dimension = TEXTURE_1D;
-        XGSuggestSwizzleMode(&d, 0, &mut out);
-        assert_eq!(out, 0x118);
-        d.flags = ALLOW_RENDER_TARGET;
-        d.layout = 0;
         XGSuggestSwizzleMode(&d, 0, &mut out);
         assert_eq!(out, 0x100);
     }

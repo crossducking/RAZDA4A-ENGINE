@@ -1610,6 +1610,7 @@ fn start_bg_sampler() {
                 let cur_threads = sample_threads();
                 let mut rows: Vec<(String, u32, f64, f64, f64)> = Vec::with_capacity(cur_threads.len());
                 let (mut tot_u, mut tot_k) = (0.0f64, 0.0f64);
+                let (mut vic_pct, mut title_pct) = (0.0f64, 0.0f64);
                 for (tid, cur) in &cur_threads {
                     let (dk, du) = match prev_threads.get(tid) {
                         Some(p) => (
@@ -1623,6 +1624,14 @@ fn start_bg_sampler() {
                     let tp = kp + up;
                     tot_u += up;
                     tot_k += kp;
+                    let is_translator = cur.name.starts_with("victory-")
+                        || cur.name.starts_with("dstorage")
+                        || cur.name.starts_with("tokio");
+                    if is_translator {
+                        vic_pct += tp;
+                    } else {
+                        title_pct += tp;
+                    }
                     if tp >= 0.5 {
                         let label = if cur.name.is_empty() {
                             format!("tid:{tid}")
@@ -1646,6 +1655,10 @@ fn start_bg_sampler() {
                 let cur_frames = crate::frame::current();
                 let df = cur_frames.saturating_sub(prev_frames);
                 prev_frames = cur_frames;
+                let frames_denom = df.max(1) as f64;
+                let title_ms_f = (title_pct / 100.0) * (dt_s * 1000.0) / frames_denom;
+                let vic_ms_f = (vic_pct / 100.0) * (dt_s * 1000.0) / frames_denom;
+                let tot_ms_f = title_ms_f + vic_ms_f;
 
                 let (faults_s, ws_mb, priv_mb, avail_phys_mb, avail_commit_mb) = match process_mem_and_faults() {
                     Some((f, ws, priv_b, ap, ac)) => {
@@ -1684,9 +1697,10 @@ fn start_bg_sampler() {
 
                 tracing::info!(
                     target: "phase2_prof",
-                    "PHASE2_SYS ({dt_s:.2}s, +{df}f_begun): proc_cpu={:.1}%(u{tot_u:.1}/k{tot_k:.1}) faults/s={faults_s:.0} io_rd={io_rd_mbs:.1}MB/s({io_rd_ops:.0}ops/s) io_wr={io_wr_mbs:.1}MB/s ws={ws_mb}MB priv={priv_mb}MB({priv_delta:+}MB) free_ram={avail_phys_mb}MB free_commit={avail_commit_mb}MB vram={vram_u}/{vram_b}MB({vram_delta:+}MB) shared={sh_u}/{sh_b}MB | top_threads=[{top}]",
+                    "PHASE2_SYS ({dt_s:.2}s, +{df}f_begun): proc_cpu={:.1}%(u{tot_u:.1}/k{tot_k:.1}) cpu_ms_f=title:{title_ms_f:.1}+victory:{vic_ms_f:.1}(tot:{tot_ms_f:.1}) faults/s={faults_s:.0} io_rd={io_rd_mbs:.1}MB/s({io_rd_ops:.0}ops/s) io_wr={io_wr_mbs:.1}MB/s ws={ws_mb}MB priv={priv_mb}MB({priv_delta:+}MB) free_ram={avail_phys_mb}MB free_commit={avail_commit_mb}MB vram={vram_u}/{vram_b}MB({vram_delta:+}MB) shared={sh_u}/{sh_b}MB | top_threads=[{top}]",
                     tot_u + tot_k,
                 );
+                emit_breakdown(cur_frames);
             }
         });
     });

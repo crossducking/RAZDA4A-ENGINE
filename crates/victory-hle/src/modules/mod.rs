@@ -11,8 +11,6 @@
 #[cfg(windows)]
 pub mod apu;
 pub mod audio;
-#[cfg(windows)]
-pub mod bvh_builder;
 pub mod d3d12x;
 pub mod display;
 pub mod dsp;
@@ -35,8 +33,6 @@ pub mod speech;
 pub mod storage;
 pub mod xasync;
 pub mod xg;
-#[cfg(windows)]
-pub mod xg_oracle;
 pub mod xgame;
 pub mod xgameruntime;
 pub mod xgamesave;
@@ -63,8 +59,6 @@ pub(crate) fn all() -> Vec<HleModule> {
     ];
     #[cfg(windows)]
     all.push(apu::module());
-    #[cfg(windows)]
-    all.push(bvh_builder::module());
     #[cfg(windows)]
     all.push(media::module());
     #[cfg(windows)]

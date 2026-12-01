@@ -21,8 +21,7 @@ public sealed record ValidationResult(bool Ok, string Title, string Detail);
 public sealed record LauncherPrefs(
     string Profile,
     bool FrameGen,
-    bool SkipIntro,
-    string EngineSettingsProfile = "default"
+    bool SkipIntro
 );
 
 public static class ConfigStore
@@ -156,7 +155,6 @@ public static class ConfigStore
         string profile = hw.SuggestedProfile;
         bool fg = hw.SuggestedFrameGen;
         bool skipIntro = false;
-        string engineProfile = "default";
 
         if (File.Exists(path))
         {
@@ -168,11 +166,9 @@ public static class ConfigStore
                 if (mSi.Success) skipIntro = mSi.Groups[1].Value == "1";
                 var mPr = Regex.Match(line, @"set\s+""XEN_PROFILE=([^""]+)""", RegexOptions.IgnoreCase);
                 if (mPr.Success) profile = mPr.Groups[1].Value.Trim().ToLowerInvariant();
-                var mEng = Regex.Match(line, @"set\s+""XEN_ENGINE_SETTINGS=([^""]+)""", RegexOptions.IgnoreCase);
-                if (mEng.Success) engineProfile = mEng.Groups[1].Value.Trim().ToLowerInvariant();
             }
         }
-        return new LauncherPrefs(profile, fg, skipIntro, engineProfile);
+        return new LauncherPrefs(profile, fg, skipIntro);
     }
 
     public static void WritePrefs(string rootDir, LauncherPrefs prefs)
@@ -181,8 +177,7 @@ public static class ConfigStore
             "@echo off\r\n" +
             $"set \"XEN_FRAMEGEN={(prefs.FrameGen ? "1" : "0")}\"\r\n" +
             $"set \"XEN_SKIP_INTRO={(prefs.SkipIntro ? "1" : "0")}\"\r\n" +
-            $"set \"XEN_PROFILE={prefs.Profile}\"\r\n" +
-            $"set \"XEN_ENGINE_SETTINGS={prefs.EngineSettingsProfile}\"\r\n";
+            $"set \"XEN_PROFILE={prefs.Profile}\"\r\n";
         File.WriteAllText(Path.Combine(rootDir, "launcher_prefs.bat"), content, Utf8NoBom);
     }
 

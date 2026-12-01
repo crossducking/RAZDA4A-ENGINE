@@ -8,9 +8,9 @@ measured on a GPU in this pass.
 
 | PR | Branch | Submitted by | What it brings in |
 |---|---|---|---|
-| historical change #1 | `feat/rx7600-8gb-vram-fit` | [@nathanbzrr](https://github.com/nathanbzrr) | 8 GB VRAM policy and the safe-mode preset |
-| historical change #2 | `feat/amd-fixes` | [@conongnang](https://github.com/conongnang) | AMD/RDNA fixes cherry-picked from community forks |
-| historical change #3 | `feat/upstream-sync` | [@conongnang](https://github.com/conongnang) | 17 commits that apply cleanly from upstream [Marvisak/VIctory](https://github.com/Marvisak/VIctory) `main` (`63bcca4`) |
+| [#1](https://github.com/crossducking/RAZDA4A-ENGINE/pull/1) | `feat/rx7600-8gb-vram-fit` | [@nathanbzrr](https://github.com/nathanbzrr) | 8 GB VRAM policy and the safe-mode preset |
+| [#2](https://github.com/crossducking/RAZDA4A-ENGINE/pull/2) | `feat/amd-fixes` | [@conongnang](https://github.com/conongnang) | AMD/RDNA fixes cherry-picked from community forks |
+| [#3](https://github.com/crossducking/RAZDA4A-ENGINE/pull/3) | `feat/upstream-sync` | [@conongnang](https://github.com/conongnang) | 17 commits that apply cleanly from upstream [Marvisak/VIctory](https://github.com/Marvisak/VIctory) `main` (`63bcca4`) |
 
 PR #2 keeps the original authors on each commit (`git cherry-pick -x`):
 

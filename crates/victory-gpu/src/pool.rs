@@ -510,25 +510,6 @@ fn staging_nonlocal_cap_bytes(shared_budget: u64) -> u64 {
 /// Number of `STAGING` blocks currently allocated in `NON_LOCAL` (system) memory.
 static STAGING_NONLOCAL: AtomicUsize = AtomicUsize::new(0);
 
-/// Milliseconds a returned staging piece rests before reuse (`VICTORY_STAGING_REST_MS`,
-/// clamped to `50..=10_000`; unset uses `STAGING_REST`).
-fn staging_rest() -> u64 {
-    static MS: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
-    *MS.get_or_init(|| {
-        std::env::var("VICTORY_STAGING_REST_MS")
-            .ok()
-            .and_then(|v| v.trim().parse::<u64>().ok())
-            .map_or(STAGING_REST, |ms| ms.clamp(50, 10_000))
-    })
-}
-
-/// Whether staging prefers fullest ripe blocks so sparse 64 MiB blocks drain
-/// (`VICTORY_STAGING_PACK`; enabled by default, `=0` disables).
-fn staging_pack() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_STAGING_PACK").is_none_or(|v| v != "0"))
-}
-
 pub(crate) fn staging(host: &crate::host::Host, bytes: u64) -> Option<(StagingPiece, ID3D12Resource, u64, *mut u8)> {
     if !on() {
         return None;
@@ -536,8 +517,6 @@ pub(crate) fn staging(host: &crate::host::Host, bytes: u64) -> Option<(StagingPi
     // Copies from a buffer begin at multiples of 512.
     let bytes = bytes.next_multiple_of(512);
     let mut pool = lock(&STAGING);
-    pool.rest = staging_rest();
-    let _pack = staging_pack();
     let current_blocks = pool.blocks() as u64;
     let (piece, memory, again) = pool.take(bytes, 512, now(), || {
         // (`VICTORY_RESIDENCY=1`: no new block for a texture picked by index
@@ -996,20 +975,6 @@ mod tests {
         pool.give(held, REST);
         pool.reclaim(2 * REST, 0, true);
         assert_eq!(pool.blocks(), 0);
-    }
-
-    #[test]
-    fn shorter_rest_and_packing_drain_sparse_staging_blocks() {
-        let mut pool = Pool::with_rest(STAGING_KEPT, 500);
-        let (a, _, _) = pool.take(BLOCK / 2, 512, 0, || Some(1)).unwrap();
-        let (b, _, _) = pool.take(BLOCK / 2, 512, 0, || Some(2)).unwrap();
-        assert_eq!(pool.blocks(), 1);
-        pool.give(a, 100);
-        pool.give(b, 100);
-        pool.reclaim(599, 0, true);
-        assert_eq!(pool.blocks(), 1, "resting pieces must not reclaim before rest_ms");
-        pool.reclaim(600, 0, true);
-        assert_eq!(pool.blocks(), 0, "short rest_ms reclaims idle staging block at 100 + 500");
     }
 
     #[test]

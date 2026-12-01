@@ -37,39 +37,6 @@ pub(crate) fn on() -> bool {
     victory_shader::emit::constants_raw()
 }
 
-/// Whether zero-host Scarlett V# CBV virtualization (`VICTORY_ZERO_CBV=1`) is on:
-/// table/heap constant buffers resolve through `SLOT_CBV_META` (`t252`) and read
-/// directly from persistent whole-buffer raw SRVs at `USER_CBV_BASE`, eliminating
-/// per-draw CBV table snapshots, `CopyDescriptors`, and CPU constant copies.
-pub(crate) fn zero_cbv_on() -> bool {
-    victory_shader::emit::constants_zero_cbv()
-}
-
-/// Per-frame telemetry for `VICTORY_ZERO_CBV=1`:
-/// `[direct_hits, direct_bytes, fallback_scratch, l1_cache_hits, skipped_snapshots]`.
-static ZERO_STATS: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
-
-#[inline]
-pub(crate) fn zero_direct(size: u32) {
-    ZERO_STATS[0].fetch_add(1, Relaxed);
-    ZERO_STATS[1].fetch_add(u64::from(size), Relaxed);
-}
-
-#[inline]
-pub(crate) fn zero_fallback() {
-    ZERO_STATS[2].fetch_add(1, Relaxed);
-}
-
-#[inline]
-pub(crate) fn zero_cache_hit() {
-    ZERO_STATS[3].fetch_add(1, Relaxed);
-}
-
-#[inline]
-pub(crate) fn zero_skipped_snapshot() {
-    ZERO_STATS[4].fetch_add(1, Relaxed);
-}
-
 /// Whether a table's constant buffer in title memory in place is given to the
 /// card where it is (on with the port; `VICTORY_PORT_CBV_PLACE=0`: copied as
 /// before, and read through the raw twin all the same). With
@@ -216,18 +183,6 @@ pub(crate) fn raw_ok(gpu: u64) -> bool {
 
 /// For the frame-rate line.
 pub(crate) fn log(frames: f64) {
-    if zero_cbv_on() {
-        let z: Vec<f64> = ZERO_STATS.iter().map(|s| s.swap(0, Relaxed) as f64 / frames.max(1e-9)).collect();
-        tracing::info!(
-            "zero-host CBV (VICTORY_ZERO_CBV=1) per frame: {:.0} direct ({:.1} KB, 0 CopyDescriptors) + {:.0} L1 hits, \
-             {:.0} scratch fallback, {:.0} table snapshots eliminated",
-            z[0],
-            z[1] / 1024.0,
-            z[3],
-            z[2],
-            z[4],
-        );
-    }
     if !on() {
         return;
     }

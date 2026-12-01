@@ -200,25 +200,9 @@ impl Upload {
                 Some(place) => place,
                 None => {
                     let blocks = n.max(ARENA / BLOCK);
-                    let Some(bytes) = blocks.checked_mul(BLOCK) else {
-                        return Some(Upload(Kind::Heap(vec![0; len])));
-                    };
-                    let Some(at) = reserve(bytes) else {
-                        static FALLBACKS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-                        let k = FALLBACKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-                        if k <= 8 || k.is_power_of_two() {
-                            tracing::warn!(
-                                bytes,
-                                fallbacks = k,
-                                error = %std::io::Error::last_os_error(),
-                                "no room for lists' upload memory below 2^37: falling back to process heap"
-                            );
-                        }
-                        drop(arenas);
-                        return Some(Upload(Kind::Heap(vec![0; len])));
-                    };
-                    crate::shadow::register(at, at as u64, bytes as u64);
-                    tracing::info!(at = format_args!("{at:#x}"), bytes, "memory for lists' uploads, where shaders reach it by address");
+                    let at = reserve(blocks * BLOCK)?;
+                    crate::shadow::register(at, at as u64, (blocks * BLOCK) as u64);
+                    tracing::info!(at = format_args!("{at:#x}"), bytes = blocks * BLOCK, "memory for lists' uploads, where shaders reach it by address");
                     arenas.push(Arena::new(at, blocks));
                     (arenas.len() - 1, 0)
                 }

@@ -46,7 +46,6 @@ public static class ProcessRunner
     public static async Task<int> RunWarmShadersAsync(
         string rootDir,
         string gameDir,
-        Dictionary<string, string>? launchEnv,
         Action<string> onLine,
         CancellationToken ct)
     {
@@ -59,7 +58,7 @@ public static class ProcessRunner
         var psi = new ProcessStartInfo
         {
             FileName = Path.Combine(rootDir, "RAZDA4A_XEN.exe"),
-            Arguments = "warm --used --jobs 4",
+            Arguments = "warm --used --jobs 6",
             WorkingDirectory = rootDir,
             UseShellExecute = false,
             RedirectStandardOutput = true,
@@ -71,11 +70,6 @@ public static class ProcessRunner
             .ToList();
         foreach (var k in toRemove) psi.Environment.Remove(k);
 
-        if (launchEnv != null)
-        {
-            foreach (var kv in launchEnv)
-                psi.Environment[kv.Key] = kv.Value;
-        }
         psi.Environment["VICTORY_GAME_DIR"] = gameDir;
         psi.Environment["VICTORY_CACHE_DIR"] = Path.Combine(rootDir, "cache");
         psi.Environment["VICTORY_DATA_DIR"] = Path.Combine(rootDir, "data");
@@ -169,7 +163,7 @@ public static class ProcessRunner
         try
         {
             using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(8) };
-            http.DefaultRequestHeaders.UserAgent.ParseAdd("RAZDA4A-XEN-Launcher/1.0");
+            http.DefaultRequestHeaders.UserAgent.ParseAdd("RAZDA4A-ENGINE-Launcher/1.0");
             using var resp = await http.GetAsync("https://api.github.com/repos/crossducking/RAZDA4A-ENGINE/commits/main");
             if (!resp.IsSuccessStatusCode)
                 return $"Could not check GitHub (HTTP {(int)resp.StatusCode}). Open {RepoUrl} in a browser.";

@@ -210,14 +210,6 @@ impl Detached {
     pub(crate) fn release_tables(&mut self) {
         self._state.tables_done();
     }
-
-    pub(crate) fn release_tables_beside(
-        &mut self,
-        slots: &mut Vec<(usize, u32, u32)>,
-        release: &mut crate::host::release::Batch,
-    ) {
-        self._state.tables_done_beside(slots, release);
-    }
 }
 
 /// A host list that has run and waits to be used again, and the bytes of
@@ -289,8 +281,7 @@ fn trim_ms() -> u64 {
     *MS.get_or_init(|| {
         let set = std::env::var("VICTORY_LIST_IDLE_TRIM_S")
             .ok()
-            .and_then(|v| v.trim().parse().ok())
-            .or_else(crate::host::allocator_trim);
+            .and_then(|v| v.trim().parse().ok());
         set.map_or(0, |s: u64| s.saturating_mul(1000))
     })
 }
@@ -339,29 +330,6 @@ fn fresh_list() -> Option<crate::host::HostList> {
             h.maybe_emergency_reclaim("fresh_list");
             h.new_list().ok()
         }),
-    }
-}
-
-/// Resets a closed, unsubmitted host list and returns it to [`IDLE`] if the pool has room.
-#[cfg(windows)]
-fn recycle_unused(host: crate::host::HostList) {
-    if !pools() || host.should_retire() {
-        return;
-    }
-    let limit = if crate::host::emergency_pressure() {
-        idle_most().min(8)
-    } else {
-        idle_most()
-    };
-    if IDLE.lock().unwrap_or_else(|e| e.into_inner()).lists.len() >= limit {
-        return;
-    }
-    host.reset();
-    let bytes = host.scratch_kept();
-    let mut idle = IDLE.lock().unwrap_or_else(|e| e.into_inner());
-    if idle.lists.len() < limit && idle.bytes + bytes <= IDLE_BYTES {
-        idle.lists.push(Idle(host, bytes));
-        idle.bytes += bytes;
     }
 }
 
@@ -760,19 +728,8 @@ fn new_list(
 
 /// A list; with `thin` one whose calls are written down (it has no host list).
 fn boxed(kind: u32, pipeline: This, thin: bool) -> Box<List> {
-    boxed_with_host(kind, pipeline, thin, !thin)
-}
-
-/// A non-thin backing list without a pre-attached host list (acquired lazily on
-/// the first `reset`, avoiding redundant `Close`+`Reset` on thin backing lists).
-#[cfg(windows)]
-fn boxed_empty(kind: u32) -> Box<List> {
-    boxed_with_host(kind, std::ptr::null(), false, false)
-}
-
-fn boxed_with_host(kind: u32, pipeline: This, thin: bool, attach_host: bool) -> Box<List> {
     #[cfg(not(windows))]
-    let _ = (thin, attach_host);
+    let _ = thin;
     let list = Box::new(List {
         object: match (crate::device::newer(), thin) {
             (true, false) => Object::new(&NEWER_LIST_FUNCTIONS),
@@ -793,7 +750,11 @@ fn boxed_with_host(kind: u32, pipeline: This, thin: bool, attach_host: bool) -> 
         newer: [0; 256],
         uploads: Default::default(),
         #[cfg(windows)]
-        host: if attach_host { fresh_list() } else { None },
+        host: if !thin {
+            fresh_list()
+        } else {
+            None
+        },
         #[cfg(windows)]
         state: {
             let mut state = crate::draw::State::default();
@@ -864,9 +825,7 @@ extern "system" fn reset(this: This, allocator: This, pipeline: This) -> HRESULT
         // into it nor submits it during its reset.
         let had_host = {
             let list = unsafe { &mut *this.cast_mut().cast::<List>() };
-            for part in list.earlier.drain(..) {
-                recycle_unused(part.host);
-            }
+            list.earlier.clear();
             list.gate.clear();
             let had = list.host.is_some();
             if !had {
@@ -1757,218 +1716,19 @@ extern "system" fn set_pipeline(this: This, pipeline: This) {
     let _ = this;
 }
 
-/// D3D12.XS `D3D12XBOX_SYNC_FLAGS` (`d3d12_xs.h:15402`).
-const SYNC_ICACHE_MASK: u32 = 0x0000_0003; // ICACHE_INVALIDATE | RANGE | MARGIN
-const SYNC_MCACHE_WB: u32 = 0x0000_0010;
-const SYNC_MCACHE_INV: u32 = 0x0000_0020;
-const SYNC_PFP_SYNC_ME: u32 = 0x0000_0040;
-const SYNC_KCACHE_INV: u32 = 0x0000_0080;
-const SYNC_GL0_INV: u32 = 0x0000_0100;
-const SYNC_GL1_INV: u32 = 0x0000_020C; // GL1_INVALIDATE | RANGE | MARGIN
-const SYNC_GL2_INV: u32 = 0x0000_4400; // GL2_INVALIDATE | GL2_INVALIDATE_UNSHARED
-const SYNC_GL2_WB: u32 = 0x0000_8000;
-const SYNC_CPDMA: u32 = 0x0002_0000;
-const SYNC_CB_FLUSH: u32 = 0x4A04_0000; // CB_COHERENCY | CB_META_FLUSH | CB_INV | CB_DATA_FLUSH
-const SYNC_DB_FLUSH: u32 = 0x3408_0000; // DB_COHERENCY | DB_META_FLUSH | DB_INV | DB_DATA_FLUSH
-const SYNC_CS_PARTIAL: u32 = 0x0010_0000;
-const SYNC_VS_PARTIAL: u32 = 0x0020_0000;
-const SYNC_PS_PARTIAL: u32 = 0x0040_0000;
-const SYNC_STREAMOUT: u32 = 0x0080_0000;
-const SYNC_BASE_COHERENCY: u32 = 0x0100_0000;
-const SYNC_IDLE: u32 = 0x8000_0000;
-
-/// D3D12.XS `D3D12XBOX_SYNC_CONTROL_FLAGS` PFP engine selection (`d3d12_xs.h:15535`).
-const CONTROL_PFP_MASK: u32 = 0xA100_0000; // TOP_SELECT_PFP | IDLE_SELECT_PFP | CPDMA_SELECT_PFP
-
-/// Scoped Enhanced Global Barrier classification for a console `SetPipelineSync` call.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct SyncPlan {
-    skip: bool,
-    sync_before: u32,
-    sync_after: u32,
-    access_before: u32,
-    access_after: u32,
-}
-
-/// Translates `D3D12XBOX_SYNC_FLAGS` + `D3D12XBOX_SYNC_CONTROL_FLAGS` (`d3d12_xs.h:15402`)
-/// into a stage- and access-scoped `D3D12_GLOBAL_BARRIER` (exact `D3D12_BARRIER_SYNC_*`
-/// and `D3D12_BARRIER_ACCESS_*` values from `d3d12_xs.h:25700-25758`).
-fn classify_pipeline_sync(flags: u32, control: u32) -> SyncPlan {
-    // Exact D3D12_BARRIER_SYNC values (d3d12_xs.h:25700):
-    const S_ALL: u32 = 0x1;
-    const S_INDEX: u32 = 0x4;
-    const S_RT: u32 = 0x40;
-    const S_CS: u32 = 0x80;
-    const S_COPY: u32 = 0x200;
-    const S_INDIRECT: u32 = 0x800;
-    const S_ALL_SHADING: u32 = 0x1000;
-    // Exact D3D12_BARRIER_ACCESS values legal on D3D12_GLOBAL_BARRIER (Agility SDK 620):
-    // Note: ACCESS_COMMON (0) and DEPTH_STENCIL_WRITE/READ (0x20/0x40) are texture-barrier-only
-    // and return E_INVALIDARG (0x80070057) on D3D12_GLOBAL_BARRIER!
-    const A_CBV: u32 = 0x2;
-    const A_INDEX: u32 = 0x4;
-    const A_RT: u32 = 0x8;
-    const A_UAV: u32 = 0x10;
-    const A_SRV: u32 = 0x80;
-    const A_SO: u32 = 0x100;
-    const A_INDIRECT: u32 = 0x200;
-    const A_COPY_DEST: u32 = 0x400;
-    const A_COPY_SRC: u32 = 0x800;
-    const A_ALL_GLOBAL: u32 = A_UAV | A_SRV | A_CBV | A_INDIRECT | A_INDEX | A_COPY_SRC | A_COPY_DEST;
-
-    // Pure ICACHE invalidate (or empty flags) is coherent on PC D3D12.
-    if flags == 0 || (flags & !SYNC_ICACHE_MASK) == 0 {
-        return SyncPlan {
-            skip: true,
-            sync_before: 0,
-            sync_after: 0,
-            access_before: 0,
-            access_after: 0,
-        };
-    }
-    if (flags & SYNC_IDLE) != 0 {
-        return SyncPlan {
-            skip: false,
-            sync_before: S_ALL,
-            sync_after: S_ALL,
-            access_before: A_UAV | A_RT | A_COPY_DEST,
-            access_after: A_ALL_GLOBAL,
-        };
-    }
-
-    let has_cs = (flags & SYNC_CS_PARTIAL) != 0;
-    let has_vs = (flags & SYNC_VS_PARTIAL) != 0;
-    let has_ps = (flags & SYNC_PS_PARTIAL) != 0;
-    let has_cb = (flags & SYNC_CB_FLUSH) != 0;
-    let has_db = (flags & SYNC_DB_FLUSH) != 0;
-    let has_so = (flags & SYNC_STREAMOUT) != 0;
-    let has_cpdma = (flags & SYNC_CPDMA) != 0;
-    let has_pfp = (flags & SYNC_PFP_SYNC_ME) != 0 || (control & CONTROL_PFP_MASK) != 0;
-    let has_gl2_wb = (flags & SYNC_GL2_WB) != 0;
-    let has_shader_cache = (flags
-        & (SYNC_GL0_INV
-            | SYNC_GL1_INV
-            | SYNC_GL2_INV
-            | SYNC_GL2_WB
-            | SYNC_MCACHE_INV
-            | SYNC_MCACHE_WB
-            | SYNC_KCACHE_INV
-            | SYNC_BASE_COHERENCY))
-        != 0;
-
-    // Fast path 1: pure compute partial flush (`0x100000`) -> compute-only UAV/SRV barrier.
-    if has_cs && !has_vs && !has_ps && !has_cb && !has_db && !has_so && !has_cpdma && !has_pfp && !has_shader_cache {
-        return SyncPlan {
-            skip: false,
-            sync_before: S_CS,
-            sync_after: S_CS,
-            access_before: A_UAV,
-            access_after: A_UAV | A_SRV,
-        };
-    }
-    // Fast path 2: pure shader partial flush (`0x700000`: CS|VS|PS) -> shading-only barrier.
-    if (has_cs || has_vs || has_ps) && !has_cb && !has_db && !has_so && !has_cpdma && !has_pfp && !has_shader_cache {
-        return SyncPlan {
-            skip: false,
-            sync_before: S_ALL_SHADING,
-            sync_after: S_ALL_SHADING,
-            access_before: A_UAV,
-            access_after: A_UAV | A_SRV,
-        };
-    }
-
-    let mut sb = 0u32;
-    let mut sa = 0u32;
-    let mut ab = 0u32;
-    let mut aa = 0u32;
-
-    if has_shader_cache || has_cs || has_vs || has_ps {
-        sb |= S_ALL_SHADING;
-        sa |= S_ALL_SHADING;
-        ab |= A_UAV;
-        aa |= A_UAV | A_SRV;
-        if has_shader_cache {
-            // Cache writeback/invalidate after CS UAV stores may also feed
-            // ExecuteIndirect / DrawIndexedInstanced arguments on RDNA4.
-            sa |= S_INDIRECT | S_INDEX;
-            aa |= A_INDIRECT | A_INDEX;
-        }
-        if (flags & (SYNC_KCACHE_INV | SYNC_GL2_INV)) != 0 {
-            aa |= A_CBV;
-        }
-    }
-    if has_cb {
-        sb |= S_RT;
-        sa |= S_ALL_SHADING;
-        ab |= A_RT;
-        aa |= A_SRV;
-    }
-    if has_db {
-        // Depth-stencil transitions and HTILE compression are driver-managed via
-        // per-resource texture barriers on PC D3D12, and `SYNC_DEPTH_STENCIL` (0x20)
-        // has no legal global-barrier access bit in Agility SDK 620 (`0x80070057`).
-        sb |= S_ALL_SHADING;
-        sa |= S_ALL_SHADING;
-        ab |= A_UAV;
-        aa |= A_UAV | A_SRV;
-    }
-    if has_so {
-        sb |= S_ALL_SHADING;
-        ab |= A_SO;
-    }
-    if has_cpdma || has_gl2_wb {
-        sb |= S_COPY;
-        ab |= A_COPY_DEST;
-    }
-    if has_cpdma {
-        sa |= S_COPY;
-        aa |= A_COPY_SRC;
-    }
-    if has_pfp {
-        sa |= S_INDIRECT | S_INDEX;
-        aa |= A_INDIRECT | A_INDEX;
-    }
-    if sb == 0 || sa == 0 {
-        return SyncPlan {
-            skip: false,
-            sync_before: S_ALL,
-            sync_after: S_ALL,
-            access_before: A_UAV | A_RT | A_COPY_DEST,
-            access_after: A_ALL_GLOBAL,
-        };
-    }
-    SyncPlan {
-        skip: false,
-        sync_before: sb,
-        sync_after: sa,
-        access_before: ab,
-        access_after: aa,
-    }
-}
-
-/// Whether `SetPipelineSync` translates `D3D12XBOX_SYNC_FLAGS` into stage/access-scoped
-/// D3D12 Enhanced Global Barriers (`VICTORY_SCOPED_PIPELINE_SYNC=1` opts in; default `0`
-/// uses conservative global `UAV_BARRIER(NULL)` for maximum RDNA4 indirect/mesh safety).
-#[cfg(windows)]
-fn scoped_pipeline_sync_enabled() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_SCOPED_PIPELINE_SYNC").is_some_and(|v| v == "1"))
-}
-
 /// Pipeline syncs: waits for earlier work and cache flushes, at the top or
-/// bottom of the pipe `(flags, control, address, size)`. Under
-/// `VICTORY_SCOPED_PIPELINE_SYNC` (default on), decodes `D3D12XBOX_SYNC_FLAGS`
-/// (`d3d12_xs.h`) into a stage- and access-scoped `D3D12_GLOBAL_BARRIER`
-/// instead of stalling the entire GPU pipeline with a global `UAV(NULL)`.
+/// bottom of the pipe `(flags, control, address, size)`. The host orders
+/// nothing between dispatches by itself: what shaders wrote is waited for
+/// here as at the title's barriers (the ray-tracing structure builder has
+/// no other wait between its stages).
+/// (Arguments may be what earlier shaders wrote from here on:
+/// `State::synced`.)
 extern "system" fn sync(this: This, flags: u32, control: u32, address: u64, size: u64) {
     #[cfg(windows)]
     {
         with_state(this, |_, state| state.synced());
         if let Some(list) = host_list(this) {
-            use windows::Win32::Graphics::Direct3D12::{
-                D3D12_BARRIER_ACCESS, D3D12_BARRIER_SYNC, D3D12_GLOBAL_BARRIER,
-                D3D12_RESOURCE_BARRIER,
-            };
+            use windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_BARRIER;
             #[cfg(feature = "diagnostics")]
             {
                 // The shapes of the title's calls, each once.
@@ -1986,21 +1746,6 @@ extern "system" fn sync(this: This, flags: u32, control: u32, address: u64, size
                     );
                 }
                 crate::copystat::add(crate::copystat::C::WaitsForGroups, 1);
-            }
-            if scoped_pipeline_sync_enabled() {
-                let plan = classify_pipeline_sync(flags, control);
-                if plan.skip {
-                    return;
-                }
-                let gb = D3D12_GLOBAL_BARRIER {
-                    SyncBefore: D3D12_BARRIER_SYNC(plan.sync_before as i32),
-                    SyncAfter: D3D12_BARRIER_SYNC(plan.sync_after as i32),
-                    AccessBefore: D3D12_BARRIER_ACCESS(plan.access_before as i32),
-                    AccessAfter: D3D12_BARRIER_ACCESS(plan.access_after as i32),
-                };
-                // SAFETY: open command list.
-                unsafe { list.list.global_barrier(gb) };
-                return;
             }
             // SAFETY: the same layout; no resource named.
             let barrier = unsafe { std::mem::transmute::<Barrier, D3D12_RESOURCE_BARRIER>(UAV_BARRIER) };
@@ -2903,93 +2648,6 @@ mod tests {
         let release = |o: This| slot::<extern "system" fn(This) -> u32>(o, 0x10)(o);
         for object in [buffer, list, allocator] {
             assert_eq!(release(object), 0);
-        }
-    }
-
-    #[test]
-    fn pipeline_sync_flags_classify_precisely() {
-        // Pure ICACHE invalidate or empty flags -> no-op on PC.
-        assert!(classify_pipeline_sync(0x1, 0).skip);
-        assert!(classify_pipeline_sync(0x0, 0).skip);
-
-        // CS_PARTIAL_FLUSH only (0x100000) -> compute-only UAV/SRV sync.
-        let cs = classify_pipeline_sync(0x0010_0000, 0);
-        assert!(!cs.skip);
-        assert_eq!(cs.sync_before, 0x80); // COMPUTE_SHADING
-        assert_eq!(cs.sync_after, 0x80);
-        assert_eq!(cs.access_before, 0x10); // UAV
-        assert_eq!(cs.access_after, 0x90); // UAV | SRV
-
-        // CS|VS|PS partial flush (0x700000) -> shading-only, no RT/DS/Copy/PFP.
-        let sh = classify_pipeline_sync(0x0070_0000, 0);
-        assert!(!sh.skip);
-        assert_eq!(sh.sync_before, 0x1000); // ALL_SHADING
-        assert_eq!(sh.sync_after, 0x1000);
-
-        // GL0/GL1/GL2 WB+INV without PFP (0xc380): includes INDIRECT/INDEX/VERTEX + CBV for RDNA4 safety.
-        let cache = classify_pipeline_sync(0xc380, 0x20000);
-        assert!(!cache.skip);
-        assert_ne!(cache.sync_after & 0x800, 0); // EXECUTE_INDIRECT included on GL2 flush
-        assert_ne!(cache.access_after & 0x2, 0); // CONSTANT_BUFFER included
-
-        // Same + PFP_SYNC_ME (0xc3c0, control 0x80020000).
-        let pfp = classify_pipeline_sync(0xc3c0, 0x8002_0000);
-        assert!(!pfp.skip);
-        assert_ne!(pfp.sync_after & 0x800, 0); // EXECUTE_INDIRECT
-        assert_ne!(pfp.sync_after & 0x4, 0); // INDEX_INPUT
-
-        // Color block & depth block flushes include RT/DS stages.
-        let cb = classify_pipeline_sync(SYNC_CB_FLUSH, 0);
-        assert!(!cb.skip);
-        assert_ne!(cb.sync_before & 0x40, 0);
-        assert_ne!(cb.access_before & 0x8, 0);
-
-        let db = classify_pipeline_sync(SYNC_DB_FLUSH, 0);
-        assert!(!db.skip);
-        assert_ne!(db.sync_before & 0x1000, 0);
-        assert_ne!(db.access_before & 0x10, 0);
-
-        // Full GPU idle -> SYNC_ALL with explicit global write->read/execute accesses
-        // (`ACCESS_COMMON = 0` is illegal on `D3D12_GLOBAL_BARRIER` in Agility SDK 620).
-        let idle = classify_pipeline_sync(0x8000_0000, 0);
-        assert!(!idle.skip);
-        assert_eq!(idle.sync_before, 0x1);
-        assert_eq!(idle.sync_after, 0x1);
-        assert_ne!(idle.access_before, 0x0);
-        assert_ne!(idle.access_after, 0x0);
-
-        // Verify on host D3D12 GPU that every classified global barrier closes cleanly.
-        #[cfg(windows)]
-        if let Some(host) = crate::host::host() {
-            use windows::Win32::Graphics::Direct3D12::{
-                D3D12_BARRIER_ACCESS, D3D12_BARRIER_SYNC, D3D12_GLOBAL_BARRIER,
-            };
-            for (flags, control) in [
-                (0x0010_0000, 0),
-                (0x0070_0000, 0),
-                (0xc380, 0x20000),
-                (0xc3c0, 0x8002_0000),
-                (SYNC_CB_FLUSH, 0),
-                (SYNC_DB_FLUSH, 0),
-                (0x8000_0000, 0),
-            ] {
-                let list = host.new_list().expect("host list");
-                let p = classify_pipeline_sync(flags, control);
-                let gb = D3D12_GLOBAL_BARRIER {
-                    SyncBefore: D3D12_BARRIER_SYNC(p.sync_before as i32),
-                    SyncAfter: D3D12_BARRIER_SYNC(p.sync_after as i32),
-                    AccessBefore: D3D12_BARRIER_ACCESS(p.access_before as i32),
-                    AccessAfter: D3D12_BARRIER_ACCESS(p.access_after as i32),
-                };
-                // SAFETY: open host command list in unit test.
-                unsafe { list.list.global_barrier(gb) };
-                // SAFETY: closing must return S_OK with no invalid barrier commands.
-                unsafe {
-                    list.list.Close().unwrap_or_else(|e| {
-                        panic!("scoped global barrier ({flags:#x}, {control:#x}) -> {p:?} failed Close(): {e}")
-                    })
-                };
-            }
         }
     }
 }

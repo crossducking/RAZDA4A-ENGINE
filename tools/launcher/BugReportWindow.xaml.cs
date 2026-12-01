@@ -93,7 +93,7 @@ public partial class BugReportWindow : Window
     {
         if (_bundle == null) return;
         var waveLabel = _bundle.WaveNumber.HasValue ? $"Wave{_bundle.WaveNumber}" : "WaveUnknown";
-        var defaultName = $"RAZDA4A-XEN-bug-{waveLabel}-{DateTime.Now:yyyyMMdd-HHmmss}.zip";
+        var defaultName = $"RAZDA4A-ENGINE-bug-{waveLabel}-{DateTime.Now:yyyyMMdd-HHmmss}.zip";
         var logsDir = Path.Combine(_rootDir, "logs");
         Directory.CreateDirectory(logsDir);
 

@@ -60,20 +60,15 @@ fn local(url: &[u16]) -> Result<Vec<u16>, (String, String)> {
         text.clone()
     } else if let Some(rest) = text.strip_prefix(r"\??\") {
         // The same prefix as the object manager spells it; the host's file
-        // calls take it too. Virtual drives (e.g. `\??\G:\...`) must still
-        // translate to their host folder so Media Foundation can open them.
+        // calls take it too.
         if !drive(rest) {
             return Err(("unc".into(), host_of(rest.trim_start_matches("UNC\\"))));
-        }
-        let rest_wide: Vec<u16> = rest.replace('/', "\\").encode_utf16().collect();
-        if let Some(translated) = files::translate(&rest_wide) {
-            return Ok(translated);
         }
         return Ok(with_nul(url));
     } else if share(&text) {
         return Err(("unc".into(), host_of(&text[2..])));
     } else if drive(&text) {
-        text.replace('/', "\\")
+        text.clone()
     } else if let Some((scheme, rest)) = text.split_once(':').filter(|(s, _)| {
         s.len() > 1
             && s.bytes()
@@ -550,18 +545,6 @@ mod tests {
             std::fs::read(&from_url).ok().as_deref(),
             Some(&b"2"[..]),
             "{from_url}"
-        );
-        let from_nt = text(&local(&wide(&format!(r"\??\{letter}:\movies\intro.mp4"))).unwrap());
-        assert_eq!(
-            std::fs::read(&from_nt).ok().as_deref(),
-            Some(&b"1"[..]),
-            "{from_nt}"
-        );
-        let from_slash = text(&local(&wide(&format!("{letter}:/movies/intro.mp4"))).unwrap());
-        assert_eq!(
-            std::fs::read(&from_slash).ok().as_deref(),
-            Some(&b"1"[..]),
-            "{from_slash}"
         );
         assert_eq!(
             text(&local(&wide("file:///C:/Windows/a.wav")).unwrap()),

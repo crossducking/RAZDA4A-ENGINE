@@ -21,8 +21,8 @@ use crate::structure::{Bool, LaneExit, Meets, Structured};
 /// An instruction: block and index in [`crate::ir::Block::insts`].
 pub type Site = (usize, usize);
 
-/// A byte address: a root parameter's, plus a constant and up to two
-/// values the program computes (a base index and an instruction offset).
+/// A byte address: a root parameter's, plus a constant and at most one
+/// value the program computes (an index times a stride, say).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Address {
     /// Index into the layout, or [`CODE`].
@@ -31,8 +31,6 @@ pub struct Address {
     /// descriptor's address).
     pub offset: u32,
     pub dynamic: Option<Value>,
-    /// Second computed term, present only when `dynamic` is present.
-    pub dynamic2: Option<Value>,
 }
 
 /// [`Address::param`] of the program's own code: a constant table the
@@ -615,9 +613,6 @@ impl<'a> Tracer<'a> {
         };
         let i = scalar.binary_search_by_key(&load, |(site, _)| *site).ok()?;
         let address = scalar[i].1;
-        if address.dynamic2.is_some() {
-            return None;
-        }
         let base = self.layout.get(address.param)?;
         if base.root != RootType::Table {
             return None;
@@ -886,7 +881,6 @@ impl<'a> Tracer<'a> {
                 param: MEMORY,
                 offset: 0,
                 dynamic: None,
-                dynamic2: None,
             })
         } else {
             Err(why)
@@ -951,15 +945,11 @@ impl<'a> Tracer<'a> {
             _ => hi,
         };
         let s = self.sum(lo);
-        let (dynamic, dynamic2) = match (s.dynamic, extra.dynamic) {
-            (Some(a), Some(b)) => (Some(a), Some(b)),
-            (a, b) => (a.or(b), None),
-        };
+        if s.dynamic.is_some() && extra.dynamic.is_some() {
+            return Err("an address with two computed terms");
+        }
         let base = s.base.ok_or_else(|| self.why_no_base(s.dynamic))?;
         if let Some(pc) = self.getpc(base) {
-            if dynamic2.is_some() {
-                return Err("an address with two computed terms");
-            }
             // A table in the code: the base is the next instruction's offset.
             let high = pc.writes.get(1).map(|w| w.1);
             if !self.high_half(hi, high) && !high.is_some_and(|h| self.carried(hi, h)) {
@@ -972,8 +962,7 @@ impl<'a> Tracer<'a> {
             return Ok(Address {
                 param: CODE,
                 offset: first.wrapping_add(s.offset).wrapping_add(extra.offset),
-                dynamic,
-                dynamic2: None,
+                dynamic: s.dynamic.or(extra.dynamic),
             });
         }
         let reg = self.inputs[base.0 as usize].ok_or("an address not from a root parameter")?;
@@ -991,6 +980,7 @@ impl<'a> Tracer<'a> {
         };
         // shortcut: with a computed term, a high half that adds anything to the
         // base's is taken as the carry of that term (offsets below 4 GB).
+        let dynamic = s.dynamic.or(extra.dynamic);
         if !self.high_half(hi, high)
             && !(dynamic.is_some() && high.is_some_and(|h| self.carried(hi, h)))
         {
@@ -999,8 +989,7 @@ impl<'a> Tracer<'a> {
         Ok(Address {
             param,
             offset: s.offset.wrapping_add(extra.offset),
-            dynamic,
-            dynamic2,
+            dynamic: s.dynamic.or(extra.dynamic),
         })
     }
 
@@ -1553,8 +1542,7 @@ impl<'a> Tracer<'a> {
         self.read_first_lane.set(true);
         let address = self.smem_address(inst, base, *offset, soffset);
         self.read_first_lane.set(false);
-        let address = address.ok().filter(|a| a.dynamic2.is_none())?;
-        match self.origin(address.dynamic?) {
+        match self.origin(address.ok()?.dynamic?) {
             Term::Value(v) if self.first_lane_source(v).is_some() => Some(v),
             _ => None,
         }
@@ -1764,7 +1752,7 @@ impl<'a> Tracer<'a> {
             self.runs(site, known)?;
             let a = address(site)?;
             let want = a0.offset.wrapping_add(4 * (first + k) as u32);
-            if (a.param, a.dynamic, a.dynamic2) != (a0.param, a0.dynamic, a0.dynamic2)
+            if (a.param, a.dynamic) != (a0.param, a0.dynamic)
                 || a.offset.wrapping_add(4 * dword as u32) != want
             {
                 return Err("a descriptor read from the first lane of loads that do not line up");
@@ -2479,7 +2467,6 @@ pub(crate) mod tests {
             param,
             offset,
             dynamic: None,
-            dynamic2: None,
         }
     }
 

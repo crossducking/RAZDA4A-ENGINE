@@ -18,7 +18,7 @@
 | `tools/launcher/` | `.NET 8 WPF` GUI-лаунчер (`RAZDA4A XEN Launcher.exe`, без внешних NuGet-зависимостей) |
 | `xtask/` | Автопроверки: `agility` (D3D12 Agility SDK), `policy` (чистота ассетов/марок), `switches` (сверка флагов в доках) |
 | `presets/`, `RAZDA4A XEN.bat`, `launcher_ui.ps1` | Резервный лаунчер и пресеты без `.NET` |
-| `docs/` | Архитектура, политика ассетов, планы волн, правила README (`docs/README-RULES.md`) и отчёты замеров (prior benchmark records) |
+| `docs/` | Архитектура, политика ассетов, планы волн, правила README (`docs/README-RULES.md`) и отчёты замеров (`docs/reports/`) |
 
 ## Сборка из исходников (Wave 13)
 
@@ -64,7 +64,7 @@ cargo test --offline --locked -p victory-gpu --lib -- watch:: host::panel::tests
 ## Процесс разработки и правила
 
 - **Один коммит = одно атомарное изменение.** Не смешивайте рефакторинг, оптимизации и сторонние правки в одном коммите.
-- **Честные A/B-замеры:** всегда меряйте **Нативный FPS (FG выкл.)** отдельно от **Отображаемого FPS (FSR FG 2x)** на прогретом кэше шейдеров и фиксируйте вердикты в prior benchmark records.
+- **Честные A/B-замеры:** всегда меряйте **Нативный FPS (FG выкл.)** отдельно от **Отображаемого FPS (FSR FG 2x)** на прогретом кэше шейдеров и фиксируйте вердикты в `docs/reports/checkpoint-NN.md`.
 - **Чистый open-source:** запрещено коммитить файлы игры, заголовки SDK, личные пути и торговые марки — проверяется [`docs/asset-policy.md`](docs/asset-policy.md) и `cargo xtask policy`.
 - **Раздельные README для `main` и `dev`:** никогда не копируйте README из `dev` в `main` и обратно; каждый пуш в `main` обязан синхронно обновлять игрокские EN/RU README, `WAVE.json`, `SHA256SUMS.txt` и `docs/{en,ru}/`. Полные правила: [`docs/README-RULES.md`](docs/README-RULES.md).
 - **Инженерный мануал агентов:** [`AGENTS.md`](AGENTS.md).
@@ -75,6 +75,7 @@ cargo test --offline --locked -p victory-gpu --lib -- watch:: host::panel::tests
 - [`docs/asset-policy.md`](docs/asset-policy.md) — правила чистоты репозитория
 - [`docs/README-RULES.md`](docs/README-RULES.md) — правила ведения README в `main` и `dev`
 - [`docs/GUI-LAUNCHER-SPEC.md`](docs/GUI-LAUNCHER-SPEC.md) — спецификация WPF-лаунчера
+- [`docs/reports/checkpoint-02.md`](docs/reports/checkpoint-02.md) — актуальные замеры и A/B-вердикты Wave 13
 
 ## Лицензия и благодарности
 

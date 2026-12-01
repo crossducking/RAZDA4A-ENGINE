@@ -63,15 +63,10 @@ pub fn load(prepared: &PreparedImage, dir: &Path) -> Result<LoadedImage> {
     // and no imports, so loading it runs no title code.
     let module = unsafe { LoadLibraryExW(wide.as_ptr(), std::ptr::null_mut(), 0) };
     if module.is_null() {
-        let err = std::io::Error::last_os_error();
-        let raw_code = err.raw_os_error().map_or(0, |c| c as u32);
-        if let Some(diag) = crate::watchdog::diagnose_image_load_error(&path, raw_code) {
-            tracing::error!(path = %path.display(), code = format_args!("{raw_code:#x}"), "{diag}");
-            bail!("LoadLibraryExW({}) failed: {err}\n{diag}", path.display());
-        }
         bail!(
-            "LoadLibraryExW({}) failed: {err}{}",
+            "LoadLibraryExW({}) failed: {}{}",
             path.display(),
+            std::io::Error::last_os_error(),
             if prepared.info.has_relocations {
                 ""
             } else {

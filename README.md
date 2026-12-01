@@ -18,7 +18,7 @@
 | `tools/launcher/` | `.NET 8 WPF` GUI launcher (`RAZDA4A XEN Launcher.exe`, zero external NuGet dependencies) |
 | `xtask/` | Build & CI guards: `agility` (D3D12 Agility SDK), `policy` (asset/trademark guard), `switches` (doc/code switch sync) |
 | `presets/`, `RAZDA4A XEN.bat`, `launcher_ui.ps1` | Zero-prerequisite fallback batch/PowerShell launcher & profiles |
-| `docs/` | Architecture, asset policy, Wave plans, README governance (`docs/README-RULES.md`), and benchmark checkpoints (prior benchmark records) |
+| `docs/` | Architecture, asset policy, Wave plans, README governance (`docs/README-RULES.md`), and benchmark checkpoints (`docs/reports/`) |
 
 ## Building from Source (Wave 13)
 
@@ -64,7 +64,7 @@ cargo test --offline --locked -p victory-gpu --lib -- watch:: host::panel::tests
 ## Development Workflow & Rules
 
 - **One commit = one atomic change.** Never mix refactoring, optimization, and unrelated fixes in one commit.
-- **Honest A/B benchmarking:** Always measure **Native FPS (FG OFF)** separately from **Displayed FPS (FSR FG 2x)** on identical warm-cache runs and record verdicts in prior benchmark records.
+- **Honest A/B benchmarking:** Always measure **Native FPS (FG OFF)** separately from **Displayed FPS (FSR FG 2x)** on identical warm-cache runs and record verdicts in `docs/reports/checkpoint-NN.md`.
 - **Zero proprietary content:** Never commit game files, SDK headers, personal paths, or trademarked game/studio names — enforced by [`docs/asset-policy.md`](docs/asset-policy.md) and `cargo xtask policy`.
 - **Separate `main` vs `dev` READMEs:** Never copy `dev` README onto `main` or vice-versa; every push to `main` must update the user-facing EN/RU READMEs, `WAVE.json`, `SHA256SUMS.txt`, and `docs/{en,ru}/`. Full rules: [`docs/README-RULES.md`](docs/README-RULES.md).
 - **Agent engineering manual:** [`AGENTS.md`](AGENTS.md).
@@ -75,6 +75,7 @@ cargo test --offline --locked -p victory-gpu --lib -- watch:: host::panel::tests
 - [`docs/asset-policy.md`](docs/asset-policy.md) — strict clean-room repository rules
 - [`docs/README-RULES.md`](docs/README-RULES.md) — README governance for `main` and `dev`
 - [`docs/GUI-LAUNCHER-SPEC.md`](docs/GUI-LAUNCHER-SPEC.md) — WPF launcher design & safety contract
+- [`docs/reports/checkpoint-02.md`](docs/reports/checkpoint-02.md) — latest Wave 13 benchmarks & A/B verdicts
 
 ## License & Credits
 

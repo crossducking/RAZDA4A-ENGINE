@@ -944,16 +944,16 @@ impl Taken {
     }
 
     /// The submission has run and landed: the list and its buffer are free.
-    pub(super) fn landed(self, release: &mut super::release::Batch) {
+    pub(super) fn landed(self) {
         // The host copies its steps held go; its commands stay until the
         // next use resets it.
-        self.own.list.discard_deferred(Some(release));
+        drop(std::mem::take(&mut *self.own.list.deferred()));
         let mut pool = POOL.lock().unwrap_or_else(|e| e.into_inner());
         if pool.len() < POOL_MOST {
             pool.push(self.own);
         } else {
             drop(pool);
-            release.push(self.own);
+            drop(self.own);
         }
     }
 }

@@ -552,7 +552,7 @@ fn journal_mut() -> std::sync::RwLockWriteGuard<'static, Journal> {
 /// holding them, and no holder of a part waits for anything else: no two
 /// wait for each other. Tests: `port7_tests`.
 ///
-/// Measured (Series S, ports 1, 2, 5, 6 on; prior measurements): the
+/// Measured (Series S, ports 1, 2, 5, 6 on; reports/PORT-PATCH-7.md): the
 /// journal's waits 8-9 ms a frame of all threads -> ~0.8 ms (for parts), the
 /// lane's 1.0 -> 0.0 ms; with the heaps' records (`crate::port_journal`)
 /// the lane works 42.9 -> 40.4 ms and the frame is 1.3-2.9 ms faster in the
@@ -2091,21 +2091,7 @@ pub(crate) fn opened_for_writing(at: usize) {
 /// With renderer port #6 the lock is taken shared and the claims of the block
 /// and of its page's other views are waited for, in order: the block's state
 /// is changed by nobody else meanwhile, and other faults go on beside this.
-/// Called on title threads alone (their faults, and their writes made by us,
-/// `crate::titlewrite`): with the latency ledger (`VICTORY_LEDGER=1`) its time
-/// counts as theirs, blocked (`crate::ledger::TitleWait::Fault`).
 fn open_faulted(at: usize) -> (usize, std::time::Duration) {
-    if !crate::ledger::on() {
-        return open_faulted_now(at);
-    }
-    let began = std::time::Instant::now();
-    let opened = open_faulted_now(at);
-    crate::ledger::title_waited(crate::ledger::TitleWait::Fault, began.elapsed());
-    opened
-}
-
-/// [`open_faulted`] itself.
-fn open_faulted_now(at: usize) -> (usize, std::time::Duration) {
     let block = at / BLOCK;
     let began = std::time::Instant::now();
     if !port_guard() {
@@ -3467,7 +3453,6 @@ fn unguard(g: &Guards, blocks: &[usize]) {
 /// The runtime calls it (as `kernel_will_write`) before the title's kernel
 /// reads into its own memory.
 pub fn writing(at: usize, len: usize) {
-    bump_page64_epochs(at, len);
     // The length is the title's (`fread`'s size times count, saturated).
     let last = at.saturating_add(len).div_ceil(BLOCK);
     if !light() || PROTECTED.any(at / BLOCK, last) {
@@ -3624,7 +3609,6 @@ pub fn title_memory_written(at: usize, len: usize, pages: bool) {
     if len == 0 {
         return;
     }
-    bump_page64_epochs(at, len);
     let mode = page_writes();
     let end = at.saturating_add(len);
     if pages {
@@ -3937,65 +3921,6 @@ pub fn title_memory_reading_now() -> Option<Reading> {
 /// remapped, or split.
 static REMAP_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
-/// Per-64 KiB physical page write/remap epoch table (`dstorage.rs` / `xmem.rs` ->
-/// `tiles.rs` / `texture.rs`): lets streaming reserved textures detect newly
-/// arrived or remapped 64 KiB pages in O(pages) without hashing whole textures
-/// on the CPU.
-const PAGE64_SHIFT: usize = 16;
-const PAGE64_SHARDS: usize = 64;
-static PAGE64_CLOCK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-static PAGE64_EPOCHS: std::sync::OnceLock<
-    [std::sync::RwLock<std::collections::HashMap<u64, u64>>; PAGE64_SHARDS],
-> = std::sync::OnceLock::new();
-
-fn page64_shards() -> &'static [std::sync::RwLock<std::collections::HashMap<u64, u64>>; PAGE64_SHARDS]
-{
-    PAGE64_EPOCHS.get_or_init(|| std::array::from_fn(|_| std::sync::RwLock::new(std::collections::HashMap::new())))
-}
-
-/// Bumps the 64 KiB page epoch for every 64 KiB page overlapping `[at, at + len)`.
-pub(crate) fn bump_page64_epochs(at: usize, len: usize) {
-    if len == 0 {
-        return;
-    }
-    let first = (at >> PAGE64_SHIFT) as u64;
-    let last = (at.saturating_add(len - 1) >> PAGE64_SHIFT) as u64;
-    let epoch = PAGE64_CLOCK.fetch_add(1, std::sync::atomic::Ordering::AcqRel) + 1;
-    let shards = page64_shards();
-    // Cap absurd/sentinel frees (e.g. multi-GiB release) so we never stall on a single call.
-    if last.saturating_sub(first) > 16_384 {
-        for shard in shards {
-            shard.write().unwrap_or_else(|e| e.into_inner()).clear();
-        }
-        return;
-    }
-    for page in first..=last {
-        let shard = &shards[(page as usize) & (PAGE64_SHARDS - 1)];
-        shard.write().unwrap_or_else(|e| e.into_inner()).insert(page, epoch);
-    }
-}
-
-/// Returns the highest 64 KiB page write/remap epoch across `[at, at + len)`,
-/// or `0` if none of the pages have been recorded yet.
-pub(crate) fn range_page64_epoch(at: usize, len: usize) -> u64 {
-    if len == 0 {
-        return 0;
-    }
-    let Some(shards) = PAGE64_EPOCHS.get() else {
-        return 0;
-    };
-    let first = (at >> PAGE64_SHIFT) as u64;
-    let last = (at.saturating_add(len - 1) >> PAGE64_SHIFT) as u64;
-    let mut best = 0u64;
-    for page in first..=last {
-        let shard = &shards[(page as usize) & (PAGE64_SHARDS - 1)];
-        if let Some(&ep) = shard.read().unwrap_or_else(|e| e.into_inner()).get(&page) {
-            best = best.max(ep);
-        }
-    }
-    best
-}
-
 /// Current title-memory mapping epoch (`Acquire`).
 #[allow(dead_code)]
 #[inline]
@@ -4010,7 +3935,6 @@ fn bump_remap_epoch() {
 
 pub fn title_memory_remapped(at: usize, len: usize) {
     bump_remap_epoch();
-    bump_page64_epochs(at, len);
     crate::host::card_steps::invalidate_mapped_range(at, len);
     forget_holes(at, len);
     crate::texback::remapped(at, len);
@@ -4024,7 +3948,6 @@ pub fn title_memory_remapped(at: usize, len: usize) {
 /// its bits ([`PUBLISHED`]) with no view behind it.
 pub fn title_memory_unmapping(at: usize, len: usize) {
     bump_remap_epoch();
-    bump_page64_epochs(at, len);
     crate::host::card_steps::invalidate_mapped_range(at, len);
     forget_holes(at, len);
     crate::texback::remapped(at, len);
@@ -4053,7 +3976,6 @@ pub fn title_memory_unmapping(at: usize, len: usize) {
 /// of the next memory at the address.
 pub fn title_memory_freed(at: usize, len: usize) {
     bump_remap_epoch();
-    bump_page64_epochs(at, len);
     crate::host::card_steps::invalidate_mapped_range(at, len);
     if len != 0 {
         forget_views(at / BLOCK, at.saturating_add(len).div_ceil(BLOCK));

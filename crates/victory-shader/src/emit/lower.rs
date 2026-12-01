@@ -339,10 +339,7 @@ struct Lower<'a> {
     scalar: HashMap<Site, Address>,
     exports: HashMap<Site, &'a Export>,
     interps: HashMap<Site, &'a Interp>,
-    handles: HashMap<(usize, Site, u8, bool, (u32, u32), bool), V>,
-    /// Cached `(buf_handle, base_byte_offset, byte_size)` resolved from
-    /// [`super::shader::SLOT_CBV_META`] per `(block, slot, nonuniform)`.
-    cbv_meta_cache: HashMap<(usize, V, bool), (V, V, V)>,
+    handles: HashMap<(usize, Site, u8, bool, (u32, u32)), V>,
     /// Element strides read from the host's table by heap slot
     /// ([`super::shader::SLOT_STRIDES`]), by block and descriptor load.
     strides: HashMap<(usize, Site, u8), V>,
@@ -2251,7 +2248,6 @@ impl<'a> Lower<'a> {
                 m
             },
             handles: HashMap::new(),
-            cbv_meta_cache: HashMap::new(),
             strides: HashMap::new(),
             edges: HashMap::new(),
             exported: vec![false; p.blocks.len()],
@@ -2413,7 +2409,7 @@ impl<'a> Lower<'a> {
         };
         let c = self.cur;
         let mut off = self.s.m.i32(a.offset);
-        for d in [a.dynamic, a.dynamic2].into_iter().flatten() {
+        if let Some(d) = a.dynamic {
             let d = self.i32_of(d)?;
             off = self.s.m.bin(c, Bin::Add, off, d);
         }
@@ -4883,9 +4879,9 @@ impl<'a> Lower<'a> {
     }
 
     /// This thread's console lane (0..63): its relabelled thread index (`thread_id`), whose host
-    /// wave holds a 32-aligned run of console lanes. Without `exchange` or `halves`: the host lane.
+    /// wave holds a 32-aligned run of console lanes. Without `exchange`: the host lane.
     fn console_lane(&mut self) -> V {
-        if self.exchange.is_none() && self.halves.is_none() {
+        if self.exchange.is_none() {
             return self.lane_index();
         }
         if let Some(v) = self.clane {
@@ -5067,7 +5063,7 @@ impl<'a> Lower<'a> {
     /// This lane's bit of the mask `lo`, `hi` (wave64).
     fn lane_bit(&mut self, at: usize, lo: V, hi: Option<V>) -> V {
         self.s.flags |= flags::WAVE_OPS;
-        let lane = if self.exchange.is_some() || self.halves.is_some() {
+        let lane = if self.exchange.is_some() {
             self.console_lane()
         } else {
             self.s.op(at, "waveGetLaneIndex", Attr::ReadOnly, self.s.t.i32, 111, &[])
@@ -7005,26 +7001,16 @@ impl<'a> Lower<'a> {
             let raw = self.end_guarded(at, &raw);
             let other = self.s.m.cmp(self.cur, pred::EQ, stride, zero);
             let at = self.begin_guarded(Some(other));
-            // (Zero-host CBV or Renderer port 5: read constant buffer through
-            // metadata indirection or raw twin.)
-            let zero_cbv = self.zero_cbv_index(src)?;
-            let as_raw = zero_cbv.is_none()
-                && super::shader::constants_raw()
-                && super::shader::raw_views() != 0;
+            // (Renderer port 5: the twin of a constant buffer's slot is a
+            // raw view of its bytes, read as one.)
+            let as_raw = super::shader::constants_raw() && super::shader::raw_views() != 0;
+            let h = if as_raw {
+                self.handle(site, src, false, (11, 0))?
+            } else {
+                self.handle(site, src, false, (13, 0x1_0000))?
+            };
             let mut both = Vec::new();
-            let dwords = if let Some((slot, nonuniform)) = zero_cbv {
-                self.zero_cbv_load(slot, nonuniform, addr, raw.len() as u32)
-            } else if as_raw {
-                let h = self.handle(site, src, false, (11, 0))?;
-                self.raw_dwords(h, addr, raw.len() as u32)
-            } else {
-                Vec::new()
-            };
-            let h_cbv = if dwords.is_empty() {
-                Some(self.handle(site, src, false, (13, 0x1_0000))?)
-            } else {
-                None
-            };
+            let dwords = if as_raw { self.raw_dwords(h, addr, raw.len() as u32) } else { Vec::new() };
             for (k, &r) in raw.iter().enumerate() {
                 let b = self.cur;
                 let x = match dwords.get(k) {
@@ -7032,7 +7018,7 @@ impl<'a> Lower<'a> {
                     None => {
                         let off = self.s.m.i32(4 * k as u32);
                         let a = self.s.m.bin(b, Bin::Add, addr, off);
-                        self.cbuffer_dword(h_cbv.unwrap(), a)
+                        self.cbuffer_dword(h, a)
                     }
                 };
                 both.push((x, r));
@@ -7087,12 +7073,6 @@ impl<'a> Lower<'a> {
                     let sane = self.s.m.cmp(c, pred::IULT, x, most);
                     x = self.s.m.select(c, sane, x, zero);
                 }
-                self.write(inst, Reg::S(code + k as u8), x, None);
-            }
-            return Ok(());
-        }
-        if let Some((slot, nonuniform)) = self.zero_cbv_index(src)? {
-            for (k, x) in self.zero_cbv_load(slot, nonuniform, addr, count).into_iter().enumerate() {
                 self.write(inst, Reg::S(code + k as u8), x, None);
             }
             return Ok(());
@@ -7380,7 +7360,7 @@ impl<'a> Lower<'a> {
         (first, props, image, uav, used)
         };
         let src = Source::Loaded { load: site, first };
-        let h = self.handle_for(site, &src, false, props, true)?;
+        let h = self.handle(site, &src, false, props)?;
         let c = self.cur;
         let i32t = self.s.t.i32;
         let dims = self.s.m.named_struct("dx.types.Dimensions", vec![i32t; 4]);
@@ -7547,9 +7527,6 @@ impl<'a> Lower<'a> {
 
     /// `s_load_dword*` from the program's constant table.
     fn code_smem(&mut self, inst: &Inst, a: Address) -> Result<(), Why> {
-        if a.dynamic2.is_some() {
-            return Err("an address with two computed terms");
-        }
         let Fields::Smem {
             data: Some(Operand::Scalar { code, .. }),
             ..
@@ -7597,127 +7574,6 @@ impl<'a> Lower<'a> {
         Ok(())
     }
 
-    /// Zero-host CBV virtualization (`VICTORY_ZERO_CBV=1`): returns the title
-    /// view-heap slot and uniformity flag for any table or heap-indexed CBV.
-    fn zero_cbv_index(&mut self, src: &Source) -> Result<Option<(V, bool)>, Why> {
-        if !super::shader::constants_zero_cbv() {
-            return Ok(None);
-        }
-        let x = self.x;
-        let scalar = &self.scalar;
-        let through_heap = src.leaves().iter().all(|leaf| match leaf {
-            Source::Loaded { load, .. } | Source::Fetched { load, .. } => scalar
-                .get(load)
-                .and_then(|a| x.native.layout.get(a.param))
-                .is_some_and(|p| matches!(p.root, RootType::Table | RootType::ResourceHeap)),
-            _ => false,
-        });
-        if !through_heap {
-            return Ok(None);
-        }
-        match src {
-            Source::Loaded { load, first } => {
-                let index = self.heap_index(*load, *first, false)?;
-                let per_lane = self.x.res.waterfall.loads.contains(load);
-                Ok(Some((index, per_lane)))
-            }
-            Source::Phi { block, args } => {
-                let phi = self.descriptor_phi(*block, args, false, 8)?;
-                Ok(Some((phi, false)))
-            }
-            Source::Select { scc, args } => {
-                let [
-                    Source::Loaded { load: a, first: fa },
-                    Source::Loaded { load: b, first: fb },
-                ] = args[..]
-                else {
-                    return Ok(None);
-                };
-                let cond = match self.get(*scc)? {
-                    Val::Bit(x) => x,
-                    _ => return Err("SCC without a value"),
-                };
-                let set = self.heap_index(a, fa, false)?;
-                let clear = self.heap_index(b, fb, false)?;
-                let index = self.s.m.select(self.cur, cond, set, clear);
-                Ok(Some((index, false)))
-            }
-            Source::Fetched { .. } | Source::Lanes { .. } | Source::LanePhi { .. } => {
-                let index = self.lane_heap_index(src, false)?;
-                Ok(Some((index, true)))
-            }
-            _ => Ok(None),
-        }
-    }
-
-    /// Resolves `(whole_buffer_raw_handle, base_byte_offset, byte_size)` for a
-    /// CBV heap slot through [`super::shader::SLOT_CBV_META`], cached per block.
-    fn zero_cbv_meta(&mut self, slot: V, nonuniform: bool) -> (V, V, V) {
-        let c = self.cur;
-        let key = (c, slot, nonuniform);
-        if let Some(&cached) = self.cbv_meta_cache.get(&key) {
-            return cached;
-        }
-        let i32t = self.s.t.i32;
-        let last = self.s.m.i32(super::shader::CBV_META_COUNT - 1);
-        let clamped = self.s.op(c, "binary.i32", Attr::ReadNone, i32t, 40, &[slot, last]);
-        self.s.m.tag(clamped, Tag::Clamp);
-        let k3 = self.s.m.i32(3);
-        let meta_byte = self.s.m.bin(c, Bin::Shl, clamped, k3);
-        let meta_h = self.s.root_srv_handle(super::shader::SLOT_CBV_META);
-        let (iu, mask, align) = (self.s.m.undef(i32t), self.s.m.i8(3), self.s.m.i32(4));
-        let r = self.s.op(
-            c,
-            "rawBufferLoad.f32",
-            Attr::ReadOnly,
-            self.s.t.res_ret,
-            139,
-            &[meta_h, meta_byte, iu, mask, align],
-        );
-        let r0 = self.s.m.extract(c, r, 0);
-        let r1 = self.s.m.extract(c, r, 1);
-        let base_off = self.as_int(r0);
-        let packed = self.as_int(r1);
-        let shadow_mask = self.s.m.i32(super::shader::CBV_SHADOW_SLOTS - 1);
-        let shadow_idx = self.s.m.bin(c, Bin::And, packed, shadow_mask);
-        let k12 = self.s.m.i32(12);
-        let dwords = self.s.m.bin(c, Bin::LShr, packed, k12);
-        let k2 = self.s.m.i32(2);
-        let byte_size = self.s.m.bin(c, Bin::Shl, dwords, k2);
-        let cbv_base = self.host_word(RootType::Other(super::shader::USER_CBV_BASE), 0, 0);
-        let srv_slot = self.s.m.bin(c, Bin::Add, cbv_base, shadow_idx);
-        let buf_h = self.s.heap_handle_at(c, srv_slot, false, nonuniform, (11, 0), false);
-        let entry = (buf_h, base_off, byte_size);
-        self.cbv_meta_cache.insert(key, entry);
-        entry
-    }
-
-    /// Reads `count` dwords from a zero-host CBV at byte offset `addr` with
-    /// vectorized raw loads and exact branchless out-of-bounds zero-clamping.
-    fn zero_cbv_load(&mut self, slot: V, nonuniform: bool, addr: V, count: u32) -> Vec<V> {
-        let (buf_h, base_off, byte_size) = self.zero_cbv_meta(slot, nonuniform);
-        let c = self.cur;
-        let ea = self.s.m.bin(c, Bin::Add, base_off, addr);
-        let loaded = self.raw_dwords(buf_h, ea, count);
-        let zero = self.s.m.i32(0);
-        let mut out = Vec::with_capacity(count as usize);
-        for (k, val) in loaded.into_iter().enumerate() {
-            let rel = if k == 0 {
-                addr
-            } else {
-                let off = self.s.m.i32(4 * k as u32);
-                self.s.m.bin(c, Bin::Add, addr, off)
-            };
-            let mut ok = self.s.m.cmp(c, pred::IULT, rel, byte_size);
-            if k > 0 {
-                let no_wrap = self.s.m.cmp(c, pred::IUGE, rel, addr);
-                ok = self.s.m.bin(c, Bin::And, ok, no_wrap);
-            }
-            out.push(self.s.m.select(c, ok, val, zero));
-        }
-        out
-    }
-
     /// Renderer port 5 (`VICTORY_PORT_CBV=1`, [`super::shader::constants_raw`]):
     /// the handle a constant buffer `src` is read through as raw bytes, or
     /// `None` to read it as a constant buffer, as before.
@@ -7739,9 +7595,7 @@ impl<'a> Lower<'a> {
     /// Anything else (a descriptor built otherwise, or chosen between kinds of
     /// parameter) stays a constant buffer.
     fn constants_raw(&mut self, site: Site, src: &Source) -> Result<Option<V>, Why> {
-        let port_raw = super::shader::constants_raw();
-        let zero_cbv = super::shader::constants_zero_cbv();
-        if !port_raw && !zero_cbv {
+        if !super::shader::constants_raw() {
             return Ok(None);
         }
         if let Source::Built { address, .. } = src {
@@ -7757,7 +7611,7 @@ impl<'a> Lower<'a> {
             }
             return Ok(None);
         }
-        if !port_raw || super::shader::raw_views() == 0 {
+        if super::shader::raw_views() == 0 {
             return Ok(None);
         }
         let x = self.x;
@@ -8129,14 +7983,10 @@ impl<'a> Lower<'a> {
     fn built_offset(&mut self, src: &Source) -> Result<(u32, Option<V>), Why> {
         match src {
             Source::Built { address, .. } => {
-                let mut x = None;
-                for term in [address.dynamic, address.dynamic2].into_iter().flatten() {
-                    let term = self.i32_of(term)?;
-                    x = Some(match x {
-                        Some(first) => self.s.m.bin(self.cur, Bin::Add, first, term),
-                        None => term,
-                    });
-                }
+                let mut x = match address.dynamic {
+                    Some(v) => Some(self.i32_of(v)?),
+                    None => None,
+                };
                 if let Some(bias) = self.root_bias(address.param) {
                     x = Some(match x {
                         Some(d) => self.s.m.bin(self.cur, Bin::Add, d, bias),
@@ -8219,24 +8069,9 @@ impl<'a> Lower<'a> {
         sampler: bool,
         props: (u32, u32),
     ) -> Result<V, Why> {
-        self.handle_for(site, src, sampler, props, false)
-    }
-
-    /// [`Self::handle`]; `size`: for a size query, which gets a handle of its
-    /// own at the first lane's index (prevents AMD RDNA4 `amdxc64.dll`
-    /// compiler crash when `getDimensions` precedes a read of the same handle).
-    fn handle_for(
-        &mut self,
-        site: Site,
-        src: &Source,
-        sampler: bool,
-        props: (u32, u32),
-        size: bool,
-    ) -> Result<V, Why> {
         match src {
             Source::Loaded { load, first } => {
-                let own = size && self.x.res.waterfall.compares.is_empty();
-                let key = (self.cur, *load, *first, sampler, props, own);
+                let key = (self.cur, *load, *first, sampler, props);
                 if let Some(&h) = self.handles.get(&key) {
                     return Ok(h);
                 }
@@ -8245,14 +8080,6 @@ impl<'a> Lower<'a> {
                 // A waterfall loop's load at the first lane's offset reads
                 // each lane's own entry (see `resource::Waterfall`).
                 let per_lane = self.x.res.waterfall.loads.contains(load);
-                let index = if own {
-                    let i32t = self.s.t.i32;
-                    self.s.flags |= flags::WAVE_OPS;
-                    self.s
-                        .op(self.cur, "waveReadLaneFirst.i32", Attr::NoUnwind, i32t, 118, &[index])
-                } else {
-                    index
-                };
                 let h = self
                     .s
                     .heap_handle_at(self.cur, index, sampler, per_lane, props, bounded);
@@ -9353,15 +9180,16 @@ impl<'a> Lower<'a> {
                 let both_inf = self.s.m.bin(c, Bin::And, n_inf, d_inf);
                 let both_zero = self.s.m.bin(c, Bin::And, n_zero, d_zero);
                 let invalid = self.s.m.bin(c, Bin::Or, both_inf, both_zero);
-                // Resolve zero and infinity operands before a NaN quotient.
-                let make_inf = self.s.m.bin(c, Bin::Or, n_inf, d_zero);
+                let make_inf = {
+                    let t = self.s.m.bin(c, Bin::Or, n_inf, d_zero);
+                    self.s.m.bin(c, Bin::Or, t, q_nan)
+                };
                 let make_zero = self.s.m.bin(c, Bin::Or, d_inf, n_zero);
                 let signed_q = self.s.m.bin(c, Bin::Or, sign, q_abs);
                 let signed_inf = self.s.m.bin(c, Bin::Or, sign, kinf);
                 let n_qnan = self.s.m.bin(c, Bin::Or, ni, kqnan_bit);
                 let d_qnan = self.s.m.bin(c, Bin::Or, di, kqnan_bit);
-                let r = self.s.m.select(c, q_nan, signed_inf, signed_q);
-                let r = self.s.m.select(c, make_zero, sign, r);
+                let r = self.s.m.select(c, make_zero, sign, signed_q);
                 let r = self.s.m.select(c, make_inf, signed_inf, r);
                 let r = self.s.m.select(c, invalid, kneg_qnan, r);
                 let r = self.s.m.select(c, d_nan, d_qnan, r);
@@ -12826,10 +12654,6 @@ impl<'a> Lower<'a> {
             .copied()
             .ok_or("an untracked buffer")?;
         let used = self.used_kind(src);
-        let uint_components = (typed && d16)
-            .then(|| used.and_then(super::table_uint16_components))
-            .flatten();
-        let component_props = uint_components.map_or(0x409, |count| (count << 8) | 5);
         let (base, extra) = self.built_offset(src)?;
         if base != 0 {
             let b = self.s.m.i32(base);
@@ -12872,6 +12696,11 @@ impl<'a> Lower<'a> {
             // A constant buffer read per lane (a dynamically indexed array).
             // shortcut: the console's CBV descriptor is taken to have a 16-byte
             // stride, as the vector loads of whole rows suggest.
+            let raw = self.constants_raw(site, src)?;
+            let h = match raw {
+                Some(h) => h,
+                None => self.handle(site, src, false, (13, 0x1_0000))?,
+            };
             let byte = match index {
                 Some(i) => {
                     let sixteen = self.s.m.i32(16);
@@ -12882,18 +12711,6 @@ impl<'a> Lower<'a> {
             };
             let Some(Operand::Vector { reg, .. }) = *data else {
                 return Err("a buffer result");
-            };
-            if let Some((slot, nonuniform)) = self.zero_cbv_index(src)? {
-                let dwords = self.zero_cbv_load(slot, nonuniform, byte, count);
-                for (k, x) in dwords.into_iter().enumerate() {
-                    self.write(inst, Reg::V(reg + k as u8), x, guard);
-                }
-                return Ok(());
-            }
-            let raw = self.constants_raw(site, src)?;
-            let h = match raw {
-                Some(h) => h,
-                None => self.handle(site, src, false, (13, 0x1_0000))?,
             };
             for k in 0..count {
                 let four = self.s.m.i32(4 * k);
@@ -13090,11 +12907,6 @@ impl<'a> Lower<'a> {
                         let k16 = self.s.m.i32(16);
                         x = self.s.m.bin(c, Bin::LShr, x, k16);
                     }
-                    if uint_components.is_some() {
-                        let mask = self.s.m.i32(0xffff);
-                        wide.push(self.s.m.bin(c, Bin::And, x, mask));
-                        continue;
-                    }
                     let f32t = self.s.t.f32;
                     let f = self
                         .s
@@ -13119,17 +12931,12 @@ impl<'a> Lower<'a> {
                 if count != 4 || *offen || *offset != 0 {
                     return Err("a typed buffer store of some channels or at an offset");
                 }
-                args.push(self.handle(site, src, false, (10 | u, component_props))?);
+                args.push(self.handle(site, src, false, (10 | u, 0x409))?);
                 args.extend([index.unwrap_or(self.s.m.i32(0)), iu]);
-                if uint_components.is_some() {
-                    args.extend(vals);
-                    (69, "bufferStore.i32")
-                } else {
-                    for x in vals {
-                        args.push(self.as_float(x));
-                    }
-                    (69, "bufferStore.f32")
+                for x in vals {
+                    args.push(self.as_float(x));
                 }
+                (69, "bufferStore.f32")
             } else {
                 match index {
                     // A raw buffer (stride 1) written by index: the index is the byte.
@@ -13189,15 +12996,16 @@ impl<'a> Lower<'a> {
             if uav {
                 self.s.flags |= flags::TYPED_UAV_LOADS;
             }
-            let h = self.handle(site, src, false, (10 | u, component_props))?;
+            let h = self.handle(site, src, false, (10 | u, 0x409))?;
             let index = index.unwrap_or(self.s.m.i32(0));
-            let (name, result) = if uint_components.is_some() {
-                let result = self.s.m.named_struct("dx.types.ResRet.i32", vec![self.s.t.i32; 5]);
-                ("bufferLoad.i32", result)
-            } else {
-                ("bufferLoad.f32", self.s.t.res_ret)
-            };
-            self.s.op(c, name, Attr::ReadOnly, result, 68, &[h, index, iu])
+            self.s.op(
+                c,
+                "bufferLoad.f32",
+                Attr::ReadOnly,
+                self.s.t.res_ret,
+                68,
+                &[h, index, iu],
+            )
         } else {
             let mask = self.s.m.i8((1u8 << count) - 1);
             let align = self.s.m.i32(4);
@@ -13256,13 +13064,9 @@ impl<'a> Lower<'a> {
                 let mut x = None;
                 for ch in (2 * k..(2 * k + 2).min(count)).rev() {
                     let f = self.s.m.extract(c, r, ch);
-                    let mut h = if uint_components.is_some() {
-                        let mask = self.s.m.i32(0xffff);
-                        self.s.m.bin(c, Bin::And, f, mask)
-                    } else {
-                        self.s
-                            .op(c, "legacyF32ToF16", Attr::ReadNone, i32t, 130, &[f])
-                    };
+                    let mut h = self
+                        .s
+                        .op(c, "legacyF32ToF16", Attr::ReadNone, i32t, 130, &[f]);
                     if let Some((int, _)) = integer {
                         let bits = self.as_int(f);
                         let low = self.s.m.i32(0xFFFF);
@@ -13958,7 +13762,6 @@ mod tests {
             param: resource::CODE,
             offset,
             dynamic: dynamic.then_some(ir::Value(0)),
-            dynamic2: None,
         };
         let (computed, fixed_after, fixed_inside) = (at(0, true), at(12, false), at(4, false));
         // A load at a computed offset from the code's start: the table is

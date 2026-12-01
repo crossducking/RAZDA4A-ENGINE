@@ -78,15 +78,13 @@ fn no_back_min() -> usize {
 /// write-watched, or is not in the card's memory ([`skip_back`]).
 static SKIPPED: [AtomicU64; 9] = [const { AtomicU64::new(0) }; 9];
 
-/// Whether copies the card keeps ranges of preserve GPU-written data inside
-/// `card_owned` ranges on CPU refresh (`VICTORY_WC_KEEP_STORES=1`; off: every
-/// dirty page is uploaded whole, overwriting adjacent GPU writes).
-///
-/// Pages outside `card_owned` still upload whole. Inside `card_owned`, changed
-/// dwords are widened to 64-byte write-combining cache lines so a counter reset
-/// to the same value beside a changed header field is still sent, and a
-/// write-watched dirty 4 KiB page whose diff is empty (e.g. a pure zero-counter
-/// reset) is uploaded whole instead of being skipped.
+/// Whether copies the card keeps ranges of send up only the dwords the
+/// title changed (`VICTORY_WC_KEEP_STORES=1`; off: the parts written
+/// since, whole, as for any copy). Whole, a part the CPU wrote in part goes
+/// up with title memory's older bytes beside the CPU's, over what shaders
+/// wrote there; dword by dword, a value the title writes over the same
+/// value is not seen (a counter the CPU sets back to what title memory
+/// still holds stays as the shaders left it).
 pub(crate) fn keep_stores() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("VICTORY_WC_KEEP_STORES").is_some_and(|v| v == "1"))

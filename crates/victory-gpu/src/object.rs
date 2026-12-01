@@ -71,21 +71,6 @@ pub(crate) extern "system" fn add_ref(this: This) -> u32 {
     unsafe { &*this }.refs.fetch_add(1, Ordering::Relaxed) + 1
 }
 
-/// Increments `this`'s refcount only if it is still positive (`> 0`), preventing
-/// resurrection of an object already racing through `Drop`.
-pub(crate) fn add_ref_alive(this: This) -> bool {
-    if this.is_null() {
-        return false;
-    }
-    // SAFETY: caller holds the table lock that prevents `this` from being freed
-    // until removed by `Drop`, so reading `refs` is valid.
-    let refs = &unsafe { &*this }.refs;
-    refs.fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
-        (n > 0).then(|| n.saturating_add(1))
-    })
-    .is_ok()
-}
-
 pub(crate) extern "system" fn release(this: This) -> u32 {
     // SAFETY: `this` is one of our objects.
     let refs = &unsafe { &*this }.refs;

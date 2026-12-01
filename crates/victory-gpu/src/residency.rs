@@ -386,13 +386,16 @@ pub(crate) fn compute_vram_policy(
             dedicated_bytes,
             local_budget_bytes,
             shared_budget_bytes,
-            // Keep watermark below room watermark (64% < 74%) with a moderate
-            // target reserve so 8 GB cards reclaim genuinely idle textures
-            // without starving the visible world working set when DWM lowers
-            // live budget to ~5.9-6.5 GB.
-            texture_keep_percent: 64,
-            texture_room_percent: 74,
-            targets_room_mb: 1536,
+            texture_keep_percent: 68,
+            // An 8 GB card's boot budget (~7.4 GB) is not its gameplay
+            // budget. DWM and the title's first world frame commonly lower
+            // the live budget to ~5.9 GB, so admitting textures at 78% of
+            // the boot budget leaves the process 0.5-1.3 GB over budget.
+            // Reserve a larger slice for invisible targets and stop the
+            // bindless queue earlier; safe mode's 40% keep watermark then
+            // drains idle copies without starving the visible working set.
+            texture_room_percent: 65,
+            targets_room_mb: 2048,
             card_buffers_min_kb: 512,
             card_buffers_max_mb: (budget_mb / 8).clamp(512, 768),
             card_windows_mb: 0,
@@ -409,33 +412,17 @@ pub(crate) fn compute_vram_policy(
             dedicated_bytes,
             local_budget_bytes,
             shared_budget_bytes,
-            texture_keep_percent: if tight_host_ram {
-                if series_s { 74 } else { 70 }
-            } else if series_s {
-                84
-            } else {
-                80
-            },
-            texture_room_percent: if tight_host_ram { 86 } else { 91 },
+            texture_keep_percent: if series_s { 84 } else { 80 },
+            texture_room_percent: 91,
             targets_room_mb: 1280,
             card_buffers_min_kb: 128,
-            card_buffers_max_mb: if tight_host_ram {
-                (budget_mb / 7).clamp(1024, 1536)
-            } else {
-                (budget_mb / 5).clamp(1536, 2560)
-            },
-            card_windows_mb: if tight_host_ram {
-                if series_s { 768 } else { 512 }
-            } else if series_s {
-                1536
-            } else {
-                1024
-            },
-            card_windows_percent: if tight_host_ram { 78 } else { 84 },
+            card_buffers_max_mb: (budget_mb / 5).clamp(1536, 2560),
+            card_windows_mb: if series_s { 1536 } else { 1024 },
+            card_windows_percent: 84,
             windows_bar_mb: if series_s { 2048 } else { 1536 },
-            windows_bar_percent: if tight_host_ram { 80 } else { 85 },
-            pool_reclaim_percent: if tight_host_ram { 78 } else { 88 },
-            pool_spare_kept: if tight_host_ram { 4 } else { 10 },
+            windows_bar_percent: 85,
+            pool_reclaim_percent: 88,
+            pool_spare_kept: 10,
             staging_nonlocal_cap_mb: if tight_host_ram { 192 } else { 512 },
             window_budget_mb: if tight_host_ram { 128 } else { 256 },
         },
@@ -444,38 +431,33 @@ pub(crate) fn compute_vram_policy(
             dedicated_bytes,
             local_budget_bytes,
             shared_budget_bytes,
-            // On 16 GB VRAM + 16 GB host RAM (`tight_host_ram`), keep ~2.5 GB of
-            // live DXGI VRAM headroom (`keep=78%` ~12.0 GB, `room=88%` ~13.6 GB,
-            // `pool_spare_kept=4`) so render targets + FSR4 + shadow buffers never
-            // push `vram_mb` past the 15.45 GB budget and force WDDM spillover
-            // into scarce 16 GB system RAM, while still avoiding false `!room` latches.
+            // Restore proven 90% / 95% texture_room_percent: lowering room_pct
+            // to 84% caused `resource::room()` (which adds targets_room_kept +
+            // card_room_kept on top of raw VRAM) to latch `false` at 2.3 GB
+            // textures (432k `card has no room` refusals -> black world).
             texture_keep_percent: if tight_host_ram {
-                if series_s { 78 } else { 75 }
+                if series_s { 86 } else { 82 }
             } else if series_s {
-                89
+                91
             } else {
-                86
+                88
             },
-            texture_room_percent: if tight_host_ram { 88 } else { 94 },
+            texture_room_percent: if tight_host_ram { 94 } else { 95 },
             targets_room_mb: if tight_host_ram { 1024 } else { 1280 },
             card_buffers_min_kb: 64,
-            card_buffers_max_mb: if tight_host_ram {
-                (budget_mb / 7).clamp(1536, 2048)
-            } else {
-                (budget_mb / 4).clamp(2560, 3584)
-            },
+            card_buffers_max_mb: (budget_mb / 4).clamp(3072, 4096),
             card_windows_mb: if tight_host_ram {
-                if series_s { 1536 } else { 1024 }
+                if series_s { 2816 } else { 2048 }
             } else if series_s {
-                3072
+                3584
             } else {
                 2560
             },
-            card_windows_percent: if tight_host_ram { 78 } else { 88 },
-            windows_bar_mb: if tight_host_ram { 2048 } else if series_s { 4096 } else { 3072 },
-            windows_bar_percent: if tight_host_ram { 80 } else { 89 },
-            pool_reclaim_percent: if tight_host_ram { 80 } else { 90 },
-            pool_spare_kept: if tight_host_ram { 4 } else { 12 },
+            card_windows_percent: if tight_host_ram { 82 } else { 89 },
+            windows_bar_mb: if series_s { 4096 } else { 3072 },
+            windows_bar_percent: if tight_host_ram { 85 } else { 90 },
+            pool_reclaim_percent: if tight_host_ram { 86 } else { 92 },
+            pool_spare_kept: if tight_host_ram { 12 } else { 16 },
             staging_nonlocal_cap_mb: if tight_host_ram { 192 } else { u64::MAX },
             window_budget_mb: if tight_host_ram { 128 } else { 512 },
         },
@@ -555,15 +537,13 @@ pub(crate) fn vram_policy() -> VramPolicy {
 }
 
 /// Effective texture-cache keep watermark (% of local VRAM budget):
-/// explicit `VICTORY_TEXTURE_KEEP_PERCENT=<52..95>` overrides, while unset or
-/// `"auto"` uses [`vram_policy`]. Clamped to at least 52% so safe-mode profiles
-/// on 8 GB GPUs never drop the keep watermark below render-target occupancy and
-/// evict the entire visible world texture set.
+/// explicit `VICTORY_TEXTURE_KEEP_PERCENT=<40..95>` overrides, while unset or
+/// `"auto"` uses [`vram_policy`].
 fn base_texture_keep_percent() -> u64 {
     static PCT: OnceLock<u64> = OnceLock::new();
     *PCT.get_or_init(|| {
         env_override_u64("VICTORY_TEXTURE_KEEP_PERCENT")
-            .map_or_else(|| vram_policy().texture_keep_percent, |p| p.clamp(52, 95))
+            .map_or_else(|| vram_policy().texture_keep_percent, |p| p.clamp(40, 95))
     })
 }
 
@@ -577,12 +557,11 @@ pub(crate) fn vram_keep_for(budget: u64, used: u64, base_keep_pct: u64, avail_co
     if budget == 0 {
         return (IDLE_MS, u64::MAX);
     }
-    let base_keep_pct = base_keep_pct.clamp(52, 95);
     // Step down the texture keep watermark gently if OS commit headroom gets
     // low (every VRAM MiB carries a WDDM backing commit charge).
     let k = match avail_commit {
-        Some(commit) if commit < 1536 * MIB => base_keep_pct.saturating_sub(16).max(50),
-        Some(commit) if commit < 3 * GIB => base_keep_pct.saturating_sub(10).max(52),
+        Some(commit) if commit < 1536 * MIB => base_keep_pct.saturating_sub(20).max(45),
+        Some(commit) if commit < 3 * GIB => base_keep_pct.saturating_sub(10).max(50),
         _ => base_keep_pct,
     };
     let share = |percent: u64| budget / 100 * percent;
@@ -685,24 +664,21 @@ mod tests {
         assert!(p12.texture_keep_percent <= p16_16ram.texture_keep_percent);
         assert!(p16_16ram.texture_keep_percent < p16_32ram.texture_keep_percent);
         assert!(p16_32ram.texture_keep_percent < p24.texture_keep_percent);
-        assert_eq!(p8.texture_keep_percent, 64);
-        assert_eq!(p8.texture_room_percent, 74);
-        assert_eq!(p8.targets_room_mb, 1536);
+        assert_eq!(p8.texture_keep_percent, 68);
+        assert_eq!(p8.texture_room_percent, 65);
+        assert_eq!(p8.targets_room_mb, 2048);
         assert_eq!(p8.card_buffers_max_mb, 768);
-        // 16 GB GPU on 16 GB RAM evicts idle textures at 78% (~12.0 GB) with 88% room_pct
-        // (~13.6 GB) so total VRAM stays ~1.5-2.0 GB under the 15.45 GB DXGI budget
-        // without spilling into 16 GB system RAM or false-latching `!room`.
-        assert_eq!(p16_16ram.texture_keep_percent, 78);
-        assert_eq!(p16_16ram.texture_room_percent, 88);
-        assert_eq!(p16_16ram.card_buffers_max_mb, 2048);
-        assert_eq!(p16_16ram.card_windows_mb, 1536);
-        assert_eq!(p16_16ram.pool_spare_kept, 4);
+        // 16 GB GPU on 16 GB RAM evicts idle textures at 86% while keeping 94% room_pct
+        // so `resource::room()` never false-latches `!room` at 12.8/14.9 GB VRAM.
+        assert_eq!(p16_16ram.texture_keep_percent, 86);
+        assert_eq!(p16_16ram.texture_room_percent, 94);
+        assert_eq!(p16_16ram.card_windows_mb, 2816);
         assert_eq!(p16_16ram.staging_nonlocal_cap_mb, 192);
-        // 16 GB GPU on >=32 GB RAM unlocks ~89-94% of live DXGI VRAM
-        assert_eq!(p16_32ram.texture_keep_percent, 89);
-        assert_eq!(p16_32ram.texture_room_percent, 94);
+        // 16 GB GPU on >=32 GB RAM unlocks ~90-94% of live DXGI VRAM (~13.2-14.2 GB)
+        assert_eq!(p16_32ram.texture_keep_percent, 91);
+        assert_eq!(p16_32ram.texture_room_percent, 95);
         assert!(p16_32ram.card_buffers_max_mb > 2560);
-        assert!(p16_32ram.card_windows_mb >= 3072);
+        assert!(p16_32ram.card_windows_mb >= 3584);
     }
 
     #[test]

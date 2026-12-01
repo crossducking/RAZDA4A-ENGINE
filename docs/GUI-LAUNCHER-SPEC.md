@@ -131,7 +131,7 @@ From community findings (`menedzheo_findings_wave13.md`) and repo inspection:
 2. People launch the **game exe** directly and get `xmem.dll` / `d3d12_xs.dll not found`. Those DLLs are provided by the runtime layer; they are not files the user is supposed to place in the game folder. The GUI must prevent this mistake and explain it.
 3. People do not know which Wave they are on, so results come in as "old wave." Show the Wave number prominently.
 4. People confuse **frame-gen displayed FPS** with **native FPS** (the 62–63 figure is FG; native on the 7800X3D reference is ~31). Label both, always.
-5. An incomplete extracted RAZDA4A-XEN folder (missing `D3D12`, `fidelityfx`, or `presets`) will fail in confusing ways. Validate the runtime folder before launch.
+5. An incomplete extracted RAZDA4A-ENGINE folder (missing `D3D12`, `fidelityfx`, or `presets`) will fail in confusing ways. Validate the runtime folder before launch.
 
 ---
 
@@ -175,7 +175,7 @@ The launcher is a **separate binary**. It must not be compiled into `RAZDA4A_XEN
 Layout after a user extracts `main`:
 
 ```text
-RAZDA4A-XEN\
+RAZDA4A-ENGINE\
   RAZDA4A XEN Launcher.exe     ← new; the double-click target
   RAZDA4A_XEN.exe              ← runtime (unchanged)
   RAZDA4A XEN.bat              ← keep; may open the new GUI if present, else launcher_ui.ps1
@@ -266,9 +266,9 @@ If the user picks a folder, look for a reasonable executable inside it (see vali
 
 | What they picked | What you say |
 |---|---|
-| `RAZDA4A_XEN.exe` or `RAZDA4A XEN Launcher.exe` or any exe inside the RAZDA4A-XEN runtime folder | "That is the RAZDA4A XEN runtime/launcher, not your game. Choose the game executable in your unpacked game folder." |
+| `RAZDA4A_XEN.exe` or `RAZDA4A XEN Launcher.exe` or any exe inside the RAZDA4A-ENGINE runtime folder | "That is the RAZDA4A XEN runtime/launcher, not your game. Choose the game executable in your unpacked game folder." |
 | An exe named like a setup/installer, or a 0-byte file | "This does not look like the game executable." (be conservative; only block on certainty) |
-| Folder is the RAZDA4A-XEN repo/extract itself (`RAZDA4A_XEN.exe` + `fidelityfx` present, no `MicrosoftGame.config`) | "This is the RAZDA4A XEN folder, not your game folder." |
+| Folder is the RAZDA4A-ENGINE repo/extract itself (`RAZDA4A_XEN.exe` + `fidelityfx` present, no `MicrosoftGame.config`) | "This is the RAZDA4A XEN folder, not your game folder." |
 | Path is the placeholder `D:\Path\To\Your\GameFolder` | Treat as unset. |
 
 Validate the game package and list **exactly** what is missing, in plain language, with a way to choose again.
@@ -713,7 +713,7 @@ Open `<root>\logs` in Explorer. If missing, create it.
 
 ### 14.5 Check for a new wave (notice only)
 
-- In v1: query the GitHub API for the default branch (or the latest release, if the project later adds GitHub Releases) of `crossducking/RAZDA4A-XEN`, or simply open `https://github.com/crossducking/RAZDA4A-ENGINE` in the browser.
+- In v1: query the GitHub API for the default branch (or the latest release, if the project later adds GitHub Releases) of `crossducking/RAZDA4A-ENGINE`, or simply open `https://github.com/crossducking/RAZDA4A-ENGINE` in the browser.
 - If you compare SHAs, show: "Your runtime SHA-256 is … / remote main is … / a newer Wave may be available" plus a link. **No auto-download.** No patching of game files.
 - If the network is down, fail quietly with "Could not check. Open the repository in a browser."
 - This is the only unsolicited network use allowed, and only when the user clicks the button (you may also check when the user opens the Tools page, but then it must be clearly labeled and easy to skip; prefer on-click for v1).
@@ -868,7 +868,7 @@ Buttons: **Cancel**, **Save zip to disk** (default, focused), and later **Send�
 
 ### 18.7 v1 action: save a sanitized zip
 
-- Default filename: `RAZDA4A-XEN-bug-Wave<N>-YYYYMMDD-HHMMSS.zip` in a folder the user chooses (default: `<root>\logs\`).
+- Default filename: `RAZDA4A-ENGINE-bug-Wave<N>-YYYYMMDD-HHMMSS.zip` in a folder the user chooses (default: `<root>\logs\`).
 - Open the zip in Explorer (`/select`) like `collect_logs.bat`.
 - Tell the user they can attach it when they post a report in the place the project currently uses (X thread or whatever the README says at ship time — **not** GitHub Issues). If the project names a place, put that sentence in the success dialog and make it easy to update.
 

@@ -1,4 +1,4 @@
-param(
+﻿param(
     [Parameter(Mandatory = $true)]
     [string]$PrefsFile,
     [string]$ConfigFile = "",
@@ -68,7 +68,7 @@ if ($ConfigFile -and (Test-Path $ConfigFile)) {
 
 # --- Load saved preferences (or apply smart hardware defaults on first run) ---
 $hasSavedPrefs = Test-Path $PrefsFile
-$frameGen = -not $isLowVram
+$frameGen = $false
 $skipIntro = $false
 $profile = if ($isLowVram) { "safe" } else { "balanced" }
 
@@ -209,12 +209,9 @@ $cmbProf.Location = New-Object System.Drawing.Point(175, 225)
 $cmbProf.Size = New-Object System.Drawing.Size(339, 26)
 $cmbProf.BackColor = [System.Drawing.Color]::FromArgb(36, 39, 48)
 $cmbProf.ForeColor = [System.Drawing.Color]::White
-[void]$cmbProf.Items.Add("Balanced (Default, Auto-VRAM 12-16+ GB)")
-[void]$cmbProf.Items.Add("Low-Commit NVMe (16 GB RAM / Small Pagefile)")
-[void]$cmbProf.Items.Add("Max FPS Experimental (PORT_CBV)")
-[void]$cmbProf.Items.Add("Safe Mode (8-12 GB VRAM / Live-Budget Fit)")
-[void]$cmbProf.Items.Add("Wave 13 FPS experimental (heap recheck off, pipeline wait 16 ms, lane core)")
-$idxMap = @{ "balanced" = 0; "low_commit" = 1; "cbv_exp" = 2; "safe" = 3; "wave13_fps" = 4 }
+[void]$cmbProf.Items.Add("Main — 12-16+ GB VRAM (Recommended, Stage 3.8)")
+[void]$cmbProf.Items.Add("Safe Mode — 8 GB VRAM Compatibility")
+$idxMap = @{ "balanced" = 0; "safe" = 1 }
 $cmbProf.SelectedIndex = if ($idxMap.ContainsKey($profile)) { $idxMap[$profile] } else { 0 }
 $form.Controls.Add($cmbProf)
 
@@ -318,7 +315,7 @@ if ($ConfigFile -and $chosenExe -and (Test-Path $chosenExe -PathType Leaf)) {
 
 $fgVal = if ($chkFg.Checked) { "1" } else { "0" }
 $skipIntroVal = if ($chkSkipIntro.Checked) { "1" } else { "0" }
-$profKeys = @("balanced", "low_commit", "cbv_exp", "safe", "wave13_fps")
+$profKeys = @("balanced", "safe")
 $profVal = $profKeys[$cmbProf.SelectedIndex]
 
 $prefLines = @(

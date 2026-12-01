@@ -14,7 +14,7 @@ if not exist "%SRC%" (
 )
 
 echo ============================================================================
-echo  Save Backup Utility - RAZDA4A XEN
+echo  Save Backup Utility — RAZDA4A XEN
 echo ============================================================================
 echo  [1] Backup %SRC% -^> %DST_LATEST% (+ timestamped copy)
 echo  [2] Restore %DST_LATEST% -^> %SRC%

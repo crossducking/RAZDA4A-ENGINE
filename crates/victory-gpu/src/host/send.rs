@@ -185,23 +185,12 @@ fn memory(host: &Host, size: u64) -> Option<Memory> {
 }
 
 /// The submission has run.
-pub(super) fn give_back(memory: Memory, release: Option<&mut super::release::Batch>) {
-    let mut evicted = Vec::new();
+pub(super) fn give_back(memory: Memory) {
     let mut spare = SPARE.lock().unwrap_or_else(|e| e.into_inner());
     spare.push(memory);
     spare.sort_by_key(|m| std::cmp::Reverse(m.size));
-    let mut total = spare.iter().map(|m| m.size).sum::<u64>();
-    let cap = kept();
-    while total > cap {
-        let removed = spare.remove(0);
-        total -= removed.size;
-        evicted.push(removed);
-    }
-    drop(spare);
-    if let Some(release) = release
-        && !evicted.is_empty()
-    {
-        release.push(evicted);
+    while spare.iter().map(|m| m.size).sum::<u64>() > kept() {
+        spare.remove(0);
     }
 }
 

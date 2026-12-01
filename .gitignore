@@ -7,9 +7,6 @@
 # See docs/asset-policy.md.
 # ---------------------------------------------------------------------------
 
-# Disposable agent output (logs, profiles, extractions)
-/.agent_tmp/
-
 # Build output
 /target/
 /tests/fixtures/*/target/

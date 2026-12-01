@@ -1423,17 +1423,9 @@ fn execute(request: &Request) -> Result<(), HRESULT> {
         source
     };
     into_destination(request, size, |out| match tables {
-        Some(tables) => {
-            #[cfg(all(windows, not(test)))]
-            if victory_gpu::gpu_bcpack_enabled()
-                && victory_gpu::gpu_bcpack_decode(bc, &source, out).is_ok()
-            {
-                return Ok(out.len());
-            }
-            bcpack::decode(bc, &source, out, tables)
-                .map(|()| out.len())
-                .map_err(|e| fail(INVALID_DATA, &e.to_string()))
-        }
+        Some(tables) => bcpack::decode(bc, &source, out, tables)
+            .map(|()| out.len())
+            .map_err(|e| fail(INVALID_DATA, &e.to_string())),
         None => inflate(&source, out).map_err(|hr| fail(hr, "zlib")),
     })?;
     tracing::trace!(

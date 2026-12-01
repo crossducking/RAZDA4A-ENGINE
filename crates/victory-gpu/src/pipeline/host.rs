@@ -415,27 +415,6 @@ impl Stage {
     }
 }
 
-/// This facial dispatch reinterprets the same data through scalar and
-/// four-channel unsigned views. These are the formats of its fixed table.
-pub(crate) const FACIAL_TABLE: [victory_shader::emit::TableUint16; 7] = {
-    const fn binding(offset_dwords: u32, components: u8) -> victory_shader::emit::TableUint16 {
-        victory_shader::emit::TableUint16 {
-            slot: 0,
-            offset_dwords,
-            components,
-        }
-    }
-    [
-        binding(0, 4),
-        binding(8, 4),
-        binding(16, 4),
-        binding(24, 1),
-        binding(32, 4),
-        binding(40, 1),
-        binding(48, 1),
-    ]
-};
-
 pub(crate) struct HostPipeline {
     /// A compute pipeline (else graphics).
     pub(crate) compute: bool,
@@ -444,7 +423,6 @@ pub(crate) struct HostPipeline {
     /// Whether graphics draws need a compatible depth/stencil attachment.
     pub(crate) requires_depth_target: bool,
     pub(crate) pso: ID3D12PipelineState,
-    pub(crate) facial_pso: Option<ID3D12PipelineState>,
     pub(crate) root: ID3D12RootSignature,
     /// Vertex, then pixel stage, or the compute stage.
     pub(crate) stages: Vec<Stage>,
@@ -632,7 +610,6 @@ impl HostPipeline {
                     } else {
                         slot == victory_shader::emit::SLOT_STRIDES
                             || slot == victory_shader::emit::SLOT_MEMORY
-                            || slot == victory_shader::emit::SLOT_CBV_META
                     };
                     if (uav || kind == D3D12_ROOT_PARAMETER_TYPE_SRV) && !ours && bounded_root_srvs() {
                         // A one-view table: the view's size bounds the
@@ -719,39 +696,31 @@ impl HostPipeline {
             )
         };
         if compute.is_some() {
-            let make = |bytecode: D3D12_SHADER_BYTECODE| {
-                let desc = D3D12_COMPUTE_PIPELINE_STATE_DESC {
-                    // SAFETY: a borrowed pointer the description never releases.
-                    pRootSignature: unsafe { std::mem::transmute_copy(&root) },
-                    CS: bytecode,
-                    ..Default::default()
-                };
-                let name = super::library::name("compute", &root_blob, &[&code_bytes(&bytecode)], "");
-                super::library::pipeline(
-                    &name,
-                    // SAFETY: the description points at live data.
-                    |library, name| {
-                        let _p2_l = crate::phase2_prof::span(crate::phase2_prof::t::PSO_LOAD_CACHE);
-                        let began = std::time::Instant::now();
-                        let r = unsafe { library.LoadComputePipeline(name, &desc) };
-                        if r.is_ok() {
-                            crate::phase2_prof::inc(crate::phase2_prof::c::PSO_CACHE_HITS);
-                            crate::ledger::pipeline_made(crate::ledger::PipelineMade::Loaded, began);
-                        }
-                        r
-                    },
-                    // SAFETY: as above.
-                    || {
-                        let _p2_c = crate::phase2_prof::span(crate::phase2_prof::t::PSO_CREATE_CS);
-                        crate::phase2_prof::inc(crate::phase2_prof::c::PSO_LIVE_COMPILES);
-                        let began = std::time::Instant::now();
-                        let made = unsafe { host.device.CreateComputePipelineState(&desc) };
-                        crate::ledger::pipeline_made(crate::ledger::PipelineMade::Compiled, began);
-                        made
-                    },
-                )
+            let desc = D3D12_COMPUTE_PIPELINE_STATE_DESC {
+                // SAFETY: a borrowed pointer the description never releases.
+                pRootSignature: unsafe { std::mem::transmute_copy(&root) },
+                CS: code(0),
+                ..Default::default()
             };
-            let made = make(code(0));
+            let name = super::library::name("compute", &root_blob, &[&code_bytes(&code(0))], "");
+            let made = super::library::pipeline(
+                &name,
+                // SAFETY: the description points at live data.
+                |library, name| {
+                    let _p2_l = crate::phase2_prof::span(crate::phase2_prof::t::PSO_LOAD_CACHE);
+                    let r = unsafe { library.LoadComputePipeline(name, &desc) };
+                    if r.is_ok() {
+                        crate::phase2_prof::inc(crate::phase2_prof::c::PSO_CACHE_HITS);
+                    }
+                    r
+                },
+                // SAFETY: as above.
+                || {
+                    let _p2_c = crate::phase2_prof::span(crate::phase2_prof::t::PSO_CREATE_CS);
+                    crate::phase2_prof::inc(crate::phase2_prof::c::PSO_LIVE_COMPILES);
+                    unsafe { host.device.CreateComputePipelineState(&desc) }
+                },
+            );
             let pso = match made {
                 Ok(pso) => pso,
                 Err(e) => {
@@ -760,37 +729,6 @@ impl HostPipeline {
                     return None;
                 }
             };
-            let facial_pso = compute.filter(|s| s.hash == "0aa7934094794dbf").and_then(|cs| {
-                let original = &cs.translated()?.host;
-                let variant = match crate::shader_cache::table_uint16_shader(&cs.container, &FACIAL_TABLE) {
-                    Ok(shader) => shader,
-                    Err(error) => {
-                        tracing::warn!(%error, "facial shader integer variant did not translate");
-                        return None;
-                    }
-                };
-                if original.user_data != variant.user_data
-                    || original.root_cbvs != variant.root_cbvs
-                    || original.root_srvs != variant.root_srvs
-                    || original.root_uavs != variant.root_uavs
-                    || original.root_indexed_views != variant.root_indexed_views
-                    || original.static_samplers != variant.static_samplers
-                {
-                    tracing::warn!("facial shader integer variant has a different root signature");
-                    return None;
-                }
-                let code = D3D12_SHADER_BYTECODE {
-                    pShaderBytecode: variant.dxil.as_ptr().cast(),
-                    BytecodeLength: variant.dxil.len(),
-                };
-                match make(code) {
-                    Ok(pso) => Some(pso),
-                    Err(error) => {
-                        tracing::warn!(%error, "host refused the facial shader integer variant");
-                        None
-                    }
-                }
-            });
             tracing::info!(?shaders, "host pipeline");
             crate::host::name(&pso, || format!("{shaders:?}"));
             return Some(HostPipeline {
@@ -798,7 +736,6 @@ impl HostPipeline {
                 mesh: false,
                 requires_depth_target: false,
                 pso,
-                facial_pso,
                 root,
                 stages: bound,
                 name: format!("{shaders:?}"),
@@ -853,7 +790,6 @@ impl HostPipeline {
                 mesh: true,
                 requires_depth_target: g.requires_depth_target(),
                 pso,
-                facial_pso: None,
                 root,
                 stages: bound,
                 name: format!("{shaders:?}"),
@@ -934,11 +870,9 @@ impl HostPipeline {
                 // SAFETY: the description points at live data.
                 |library, name| {
                     let _p2_l = crate::phase2_prof::span(crate::phase2_prof::t::PSO_LOAD_CACHE);
-                    let began = std::time::Instant::now();
                     let r = unsafe { library.LoadGraphicsPipeline(name, desc) };
                     if r.is_ok() {
                         crate::phase2_prof::inc(crate::phase2_prof::c::PSO_CACHE_HITS);
-                        crate::ledger::pipeline_made(crate::ledger::PipelineMade::Loaded, began);
                     }
                     r
                 },
@@ -946,10 +880,7 @@ impl HostPipeline {
                 || {
                     let _p2_c = crate::phase2_prof::span(crate::phase2_prof::t::PSO_CREATE_GFX);
                     crate::phase2_prof::inc(crate::phase2_prof::c::PSO_LIVE_COMPILES);
-                    let began = std::time::Instant::now();
-                    let made = unsafe { host.device.CreateGraphicsPipelineState(desc) };
-                    crate::ledger::pipeline_made(crate::ledger::PipelineMade::Compiled, began);
-                    made
+                    unsafe { host.device.CreateGraphicsPipelineState(desc) }
                 },
             )
         };
@@ -987,7 +918,6 @@ impl HostPipeline {
             mesh: false,
             requires_depth_target: g.requires_depth_target(),
             pso,
-            facial_pso: None,
             root,
             stages: bound,
             name: format!("{shaders:?}"),

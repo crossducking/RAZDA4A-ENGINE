@@ -484,6 +484,8 @@ pub(crate) struct Presentation {
     hudless_size: [u32; 2],
     hudless_slot: usize,
     hudless_disabled: bool,
+    last_prepare_at: Option<std::time::Instant>,
+    ema_frame_ms: f32,
 }
 
 impl Drop for Presentation {
@@ -572,6 +574,8 @@ impl Presentation {
                 hudless_size: [0, 0],
                 hudless_slot: 0,
                 hudless_disabled: false,
+                last_prepare_at: None,
+                ema_frame_ms: 0.0,
             },
         ))
     }
@@ -696,6 +700,8 @@ impl Presentation {
         }
         let _ = self.proxy.dispatch(&mut header(SWAPCHAIN_WAIT));
         self.armed = false;
+        self.last_prepare_at = None;
+        self.ema_frame_ms = 0.0;
         ACTIVE.store(false, Ordering::Relaxed);
     }
 
@@ -787,6 +793,23 @@ impl Presentation {
             return false;
         }
         let reset = input.frame.reset || !self.armed || self.last_frame + 1 != frame;
+        let now = std::time::Instant::now();
+        let measured_ms = self
+            .last_prepare_at
+            .map(|prev| now.duration_since(prev).as_secs_f64() * 1000.0)
+            .filter(|&ms| (2.0..=500.0).contains(&ms))
+            .map(|ms| ms as f32);
+        self.last_prepare_at = Some(now);
+        let raw_ms = measured_ms.unwrap_or_else(|| input.frame.frame_time_ms.clamp(4.0, 200.0));
+        if reset || self.ema_frame_ms <= 0.0 {
+            self.ema_frame_ms = raw_ms.clamp(4.0, 200.0);
+        } else {
+            let bounded = raw_ms.clamp(self.ema_frame_ms * 0.5, self.ema_frame_ms * 1.75);
+            self.ema_frame_ms += 0.25 * (bounded - self.ema_frame_ms);
+        }
+        static USE_EMA: OnceLock<bool> = OnceLock::new();
+        let use_ema = *USE_EMA.get_or_init(|| std::env::var_os("VICTORY_FRAMEGEN_EMA").is_none_or(|v| v != "0"));
+        let paced_time_ms = if use_ema { self.ema_frame_ms } else { input.frame.frame_time_ms };
         let mut barriers = Vec::new();
         let depth = read(list, &input.depth, input.frame.depth_desc, &mut barriers);
         let motion = read(list, &input.motion, input.frame.motion_desc, &mut barriers);
@@ -804,7 +827,7 @@ impl Presentation {
             render: input.frame.render,
             jitter: input.frame.jitter,
             scale: input.frame.motion_scale,
-            time_ms: input.frame.frame_time_ms,
+            time_ms: paced_time_ms,
             reset,
             camera: input.frame.camera,
             depth,
@@ -836,6 +859,7 @@ impl Presentation {
                 jitter = ?input.frame.jitter,
                 motion_scale = ?input.frame.motion_scale,
                 frame_time_ms = input.frame.frame_time_ms,
+                paced_time_ms,
                 flags = format_args!("{flags:#x}"),
                 camera_pose = ml_enabled(),
                 "FidelityFX frame generation: inputs dispatched"

@@ -567,48 +567,6 @@ struct Pages {
     pages: HashMap<usize, Slice>,
 }
 
-/// The first page number given out; 0 stays unused.
-const FIRST_PAGE: usize = 0x10_0000;
-/// Numbers from here on do not survive the title's 21-bit `number >> 4`
-/// ([`FRAMES`]).
-const PAGE_LIMIT: usize = 1 << 25;
-
-impl Pages {
-    /// The first of `n` numbers, [`FRAMES`] apart, for new pages: after the
-    /// last given while they fit the title's 21 bits (as before), then the
-    /// lowest run of `n` freed ones. `None` if there is no such run.
-    fn take(&mut self, n: usize) -> Option<usize> {
-        let len = n.checked_mul(FRAMES)?;
-        let end = self.next_page.checked_add(len);
-        if let Some(end) = end.filter(|&end| end <= PAGE_LIMIT) {
-            let first = self.next_page;
-            self.next_page = end;
-            return Some(first);
-        }
-        static REUSING: std::sync::Once = std::sync::Once::new();
-        REUSING.call_once(|| {
-            tracing::info!("page numbers reach the title's 21 bits: freed ones given again");
-        });
-        let mut used: Vec<usize> = self.pages.keys().copied().collect();
-        used.sort_unstable();
-        free_run(used, len)
-    }
-}
-
-/// The lowest `start` from [`FIRST_PAGE`] where `len` (a multiple of
-/// [`FRAMES`]) numbers up to [`PAGE_LIMIT`] are all outside `used`
-/// (sorted).
-fn free_run(used: impl IntoIterator<Item = usize>, len: usize) -> Option<usize> {
-    let mut start = FIRST_PAGE;
-    for at in used.into_iter().chain([PAGE_LIMIT]) {
-        if at.checked_sub(start).is_some_and(|gap| gap >= len) {
-            return Some(start);
-        }
-        start = start.max(at.checked_add(FRAMES)?);
-    }
-    None
-}
-
 /// Where the title sees its pages: [`Physical::views`] the other way.
 /// Locked apart from them, and only for a moment ([`PAGES`]).
 #[derive(Default)]
@@ -695,8 +653,8 @@ fn physical() -> MutexGuard<'static, Physical> {
 /// where both are.
 static PAGES: LazyLock<RwLock<Pages>> = LazyLock::new(|| {
     RwLock::new(Pages {
-        // Page numbers are opaque to titles.
-        next_page: FIRST_PAGE,
+        // Page numbers are opaque to titles; 0 stays unused.
+        next_page: 0x10_0000,
         pages: HashMap::new(),
     })
 });
@@ -749,14 +707,8 @@ pub extern "system" fn XMemAllocatePhysicalPages(
         backing,
     });
     let mut table = page_table_mut();
-    let Some(first) = table.take(n) else {
-        drop(table);
-        // The title keeps 21 bits of a number (`FRAMES`).
-        tracing::warn!(n, "XMemAllocatePhysicalPages: out of page numbers");
-        // SAFETY: checked non-null. The section goes with `section`.
-        unsafe { count.write(0) };
-        return 0;
-    };
+    let first = table.next_page;
+    table.next_page += n * FRAMES;
     for index in 0..n {
         let slice = Slice {
             section: section.clone(),
@@ -944,6 +896,26 @@ fn create_physical_section(size: usize) -> Option<(HANDLE, Option<(std::fs::File
                 .create_new(true)
                 .open(&path);
             if let Ok(file) = open {
+                #[cfg(windows)]
+                {
+                    use windows_sys::Win32::System::IO::DeviceIoControl;
+                    const FSCTL_SET_SPARSE: u32 = 0x0009_00C4;
+                    let mut returned = 0u32;
+                    // SAFETY: marks our newly created backing file sparse on NTFS so
+                    // `set_len(6 GiB)` allocates zero physical clusters until touched.
+                    unsafe {
+                        let _ = DeviceIoControl(
+                            file.as_raw_handle() as HANDLE,
+                            FSCTL_SET_SPARSE,
+                            std::ptr::null(),
+                            0,
+                            std::ptr::null_mut(),
+                            0,
+                            &mut returned,
+                            std::ptr::null_mut(),
+                        );
+                    }
+                }
                 if file.set_len(size as u64).is_ok() {
                     // SAFETY: `file` remains open in the returned tuple.
                     let handle = unsafe {
@@ -3060,7 +3032,7 @@ const FOUR_GIB: usize = 1 << 32;
 /// Guards over the space below 4 GiB. Windows places allocations bottom up,
 /// so the host's own memory (the driver's, heaps, the shader and pipeline
 /// caches read at startup) filled it first: with a large pipeline cache only
-/// 22 MB was left, in pieces, when the target executable asked for a 185 MB
+/// 22 MB was left, in pieces, when the target workload asked for a 185 MB
 /// 32-bit placeholder at startup, the request was refused
 /// (`ERROR_NOT_ENOUGH_MEMORY`) and the title stopped at an assertion. The
 /// debug layer's memory did the same. So the free space below 4 GiB is

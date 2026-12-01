@@ -107,16 +107,10 @@ pub(crate) fn aniso_point_mip(device: &ID3D12Device) -> bool {
     })
 }
 
-/// Maps a console address mode (`1..=8`) to host D3D12, falling back to `CLAMP`.
-///
-/// Extended console address modes `6..=8`:
-/// - `6` (`HALF_BORDER`) -> `BORDER` (nearest host equivalent),
-/// - `7` (`MIRROR_ONCE_BORDER`) and `8` (`MIRROR_ONCE_HALF_BORDER`) -> `MIRROR_ONCE`.
+/// Maps a console address mode (`1..=5`) to host D3D12, falling back to `CLAMP`.
 fn address_mode(mode: u32) -> D3D12_TEXTURE_ADDRESS_MODE {
     match mode {
         1..=5 => D3D12_TEXTURE_ADDRESS_MODE(mode as i32),
-        6 => D3D12_TEXTURE_ADDRESS_MODE_BORDER,
-        7 | 8 => D3D12_TEXTURE_ADDRESS_MODE_MIRROR_ONCE,
         _ => D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
     }
 }
@@ -178,13 +172,6 @@ mod tests {
         );
         w[16] = 1;
         assert_eq!(console(&w, true).Filter.0, 0x5);
-
-        // Extended console address modes 6 (HALF_BORDER), 7 (MIRROR_ONCE_BORDER), 8 (MIRROR_ONCE_HALF_BORDER).
-        w[6..9].copy_from_slice(&[6, 7, 8]);
-        let ext = console(&w, true);
-        assert_eq!(ext.AddressU, D3D12_TEXTURE_ADDRESS_MODE_BORDER);
-        assert_eq!(ext.AddressV, D3D12_TEXTURE_ADDRESS_MODE_MIRROR_ONCE);
-        assert_eq!(ext.AddressW, D3D12_TEXTURE_ADDRESS_MODE_MIRROR_ONCE);
     }
 
     /// Anisotropic samplers keep their mip filter: point mips where the
@@ -306,7 +293,7 @@ mod tests {
     #[test]
     fn bias_address_and_comparison_stay_in_host_bounds() {
         let mut w = [0u32; 27];
-        w[6..9].copy_from_slice(&[0, 9, 3]);
+        w[6..9].copy_from_slice(&[0, 6, 3]);
         w[11] = 24.0f32.to_bits();
         w[16] = 99;
         let d = console(&w, true);
