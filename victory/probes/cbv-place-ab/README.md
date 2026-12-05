@@ -35,8 +35,9 @@ The offline recipe list only covers pipelines encountered in the seed.
 | `VICTORY_STAGE3_INPLACE_TABLES` | `1` | `1` |
 | `VICTORY_STAGE3_DIRECT_CBV` | `0` | `0` |
 | `VICTORY_PHASE2_PROFILE` | `1` | `1` |
+| `VICTORY_DSTORAGE_STAGING_MB` | `0` | `0` |
 
-Keep FrameGen off and retain the same native route, save, storage, queue and remaining
+Keep FrameGen off. Use the title-requested 32 MiB DirectStorage staging as measured for this route (the zero setting removes the extra floor). Retain the same native route, save, queue and remaining
 environment. Clear an inherited `VICTORY_AB` switch. `PORT_CBV` controls the shader ABI
 and the host raw descriptor layout. `PORT_CBV_PLACE` changes the backing of an eligible
 raw descriptor and leaves its cache fingerprint alone.

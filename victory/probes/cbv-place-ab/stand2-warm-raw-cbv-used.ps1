@@ -138,6 +138,7 @@ try {
     $settings.VICTORY_PORT_CBV_PLACE = '0'
     $settings.VICTORY_STAGE3_INPLACE_TABLES = '1'
     $settings.VICTORY_STAGE3_DIRECT_CBV = '0'
+    $settings.VICTORY_DSTORAGE_STAGING_MB = '0'
     $settings.VICTORY_PHASE2_PROFILE = '1'
     Get-ChildItem Env: | Where-Object { $_.Name -like 'VICTORY_*' } | ForEach-Object {
         Remove-Item -LiteralPath ('Env:\' + $_.Name)
