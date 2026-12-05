@@ -23,6 +23,94 @@ static BUDGET_DENIED: AtomicU64 = AtomicU64::new(0);
 static REFUSED: AtomicU64 = AtomicU64::new(0);
 static LIVE: AtomicU64 = AtomicU64::new(0);
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(usize)]
+enum Reason {
+    InvalidRange, MissingHost, NoView, Holes, Scattered, MissingSection,
+    UncommittedSection, OutsideSection, MemoryTelemetry, Budget, NativeRefused,
+    InvalidPlacement, Opened, Reused,
+}
+
+impl Reason {
+    const ALL: [Self; 14] = [
+        Self::InvalidRange, Self::MissingHost, Self::NoView, Self::Holes, Self::Scattered,
+        Self::MissingSection, Self::UncommittedSection, Self::OutsideSection,
+        Self::MemoryTelemetry, Self::Budget, Self::NativeRefused, Self::InvalidPlacement,
+        Self::Opened, Self::Reused,
+    ];
+}
+
+#[cfg(feature = "diagnostics")]
+mod details {
+    use super::*;
+    use std::sync::OnceLock;
+
+    static COUNTS: [AtomicU64; Reason::ALL.len()] = [const { AtomicU64::new(0) }; Reason::ALL.len()];
+    static BYTES: [AtomicU64; Reason::ALL.len()] = [const { AtomicU64::new(0) }; Reason::ALL.len()];
+    static MAX: [AtomicU64; Reason::ALL.len()] = [const { AtomicU64::new(0) }; Reason::ALL.len()];
+    static REFRESH_CALLS: AtomicU64 = AtomicU64::new(0);
+    static REFRESH_BYTES: AtomicU64 = AtomicU64::new(0);
+
+    fn enabled() -> bool {
+        static ON: OnceLock<bool> = OnceLock::new();
+        *ON.get_or_init(|| std::env::var_os("VICTORY_XMEM_RANGE_DIAG").is_some_and(|v| v == "1"))
+    }
+
+    pub(super) fn note(reason: Reason, start: u64, len: u64) {
+        if !enabled() {
+            return;
+        }
+        let i = reason as usize;
+        let old = COUNTS[i].fetch_add(1, Relaxed);
+        BYTES[i].fetch_add(len, Relaxed);
+        MAX[i].fetch_max(len, Relaxed);
+        if old >= 3 {
+            return;
+        }
+        // Query ownership only for a few samples, after releasing the
+        // original placement lock. This is a nearby observation, not a pin.
+        // SAFETY: the OS writes only the local metadata structure.
+        let mut info: mem::MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
+        let found = unsafe { mem::VirtualQuery(start as *const c_void, &mut info, size_of_val(&info)) };
+        tracing::info!(
+            ?reason, start = format_args!("{start:#x}"), len, queried = found != 0,
+            allocation = format_args!("{:#x}", info.AllocationBase as usize),
+            region_bytes = info.RegionSize, kind = format_args!("{:#x}", info.Type),
+            state = format_args!("{:#x}", info.State), protection = format_args!("{:#x}", info.Protect),
+            "XMem range candidate ownership"
+        );
+    }
+
+    pub(super) fn log() {
+        if !enabled() {
+            return;
+        }
+        for reason in Reason::ALL {
+            let i = reason as usize;
+            let asks = COUNTS[i].load(Relaxed);
+            if asks > 0 {
+                tracing::info!(?reason, asks, requested_bytes = BYTES[i].load(Relaxed),
+                    largest_bytes = MAX[i].load(Relaxed), "XMem range outcome");
+            }
+        }
+        tracing::info!(refresh_calls = REFRESH_CALLS.load(Relaxed),
+            declared_bytes = REFRESH_BYTES.load(Relaxed),
+            "XMem range imported refresh declarations");
+    }
+
+    pub(super) fn refresh(len: u64) {
+        if enabled() {
+            REFRESH_CALLS.fetch_add(1, Relaxed);
+            REFRESH_BYTES.fetch_add(len, Relaxed);
+        }
+    }
+}
+
+#[cfg(feature = "diagnostics")]
+pub(crate) fn note_import_refresh(len: u64) {
+    details::refresh(len);
+}
+
 pub(crate) fn log() {
     if on() {
         tracing::info!(
@@ -34,6 +122,8 @@ pub(crate) fn log() {
             live_bytes = LIVE.load(Relaxed),
             "XMem read buffer range imports"
         );
+        #[cfg(feature = "diagnostics")]
+        details::log();
     }
 }
 
@@ -138,18 +228,37 @@ fn create(
     }))
 }
 
+fn cover_run(cover: Cover) -> Result<(usize, u64), Reason> {
+    match cover {
+        Cover::Run(section, offset) => Ok((section, offset)),
+        Cover::None => Err(Reason::NoView),
+        Cover::Holes => Err(Reason::Holes),
+        Cover::Scattered => Err(Reason::Scattered),
+    }
+}
+
 pub(crate) fn place(start: u64, len: u64) -> Option<(Placed, Arc<Import>)> {
     ASKS.fetch_add(1, Relaxed);
-    start.checked_add(len)?;
-    let host = crate::host::host()?;
+    let result = place_inner(start, len);
+    #[cfg(feature = "diagnostics")]
+    details::note(match &result { Ok((_, _, reason)) | Err(reason) => *reason }, start, len);
+    result.ok().map(|(placed, import, _)| (placed, import))
+}
+
+fn place_inner(start: u64, len: u64) -> Result<(Placed, Arc<Import>, Reason), Reason> {
+    if len == 0 || start.checked_add(len).is_none() {
+        return Err(Reason::InvalidRange);
+    }
+    let host = crate::host::host().ok_or(Reason::MissingHost)?;
     let mut v = views_mut();
-    let Cover::Run(section, offset) = cover_in(&v.views, start as usize, len as usize) else {
-        return None;
-    };
-    let (base, bytes) = aligned_span(offset, len)?;
-    let &(_, pool_bytes, committed) = v.sections.iter().find(|s| s.0 == section)?;
-    if !committed || base.checked_add(bytes)? > pool_bytes {
-        return None;
+    let (section, offset) = cover_run(cover_in(&v.views, start as usize, len as usize))?;
+    let (base, bytes) = aligned_span(offset, len).ok_or(Reason::InvalidRange)?;
+    let &(_, pool_bytes, committed) = v.sections.iter().find(|s| s.0 == section).ok_or(Reason::MissingSection)?;
+    if !committed {
+        return Err(Reason::UncommittedSection);
+    }
+    if base.checked_add(bytes).ok_or(Reason::InvalidRange)? > pool_bytes {
+        return Err(Reason::OutsideSection);
     }
 
     v.read_ranges.retain(|(_, w)| w.strong_count() != 0);
@@ -159,35 +268,34 @@ pub(crate) fn place(start: u64, len: u64) -> Option<(Placed, Arc<Import>)> {
         .filter(|(s, _)| *s == section)
         .filter_map(|(_, w)| w.upgrade())
         .find(|i| covered_offset(i.offset, i.bytes, base, bytes).is_some());
-    let import = if let Some(i) = existing {
+    let (import, reason) = if let Some(i) = existing {
         REUSED.fetch_add(1, Relaxed);
-        i
+        (i, Reason::Reused)
     } else {
-        let [_, _, budget, usage] = host.video_memory()?;
+        let [_, _, budget, usage] = host.video_memory().ok_or(Reason::MemoryTelemetry)?;
         let cap = crate::residency::vram_policy().window_budget_mb << 20;
-        // V2 hard admission applies only to a new backing. The per-window
-        // cap comes from the active Victory host profile.
-        if usage.checked_add(bytes)? > budget
-            || LIVE.load(Relaxed).checked_add(bytes)? > cap
-            || crate::host::available_physical_ram()? < 512 << 20
-            || crate::host::available_commit_bytes()? < 512 << 20
+        // Keep the original short-circuit order and admission limits.
+        if usage.checked_add(bytes).ok_or(Reason::InvalidRange)? > budget
+            || LIVE.load(Relaxed).checked_add(bytes).ok_or(Reason::InvalidRange)? > cap
+            || crate::host::available_physical_ram().ok_or(Reason::MemoryTelemetry)? < 512 << 20
+            || crate::host::available_commit_bytes().ok_or(Reason::MemoryTelemetry)? < 512 << 20
         {
             BUDGET_DENIED.fetch_add(1, Relaxed);
-            return None;
+            return Err(Reason::Budget);
         }
         let Some(i) = create(&host.device, section, base, bytes) else {
             REFUSED.fetch_add(1, Relaxed);
-            return None;
+            return Err(Reason::NativeRefused);
         };
         v.read_ranges.push((section, Arc::downgrade(&i)));
         OPENED.fetch_add(1, Relaxed);
-        i
+        (i, Reason::Opened)
     };
-    let bias = covered_offset(import.offset, import.bytes, offset, len)?;
+    let bias = covered_offset(import.offset, import.bytes, offset, len).ok_or(Reason::InvalidPlacement)?;
     // SAFETY: the entire requested range fits in the live imported buffer.
-    let gpu = unsafe { import.buffer.GetGPUVirtualAddress() }.checked_add(bias)?;
+    let gpu = unsafe { import.buffer.GetGPUVirtualAddress() }.checked_add(bias).ok_or(Reason::InvalidPlacement)?;
     super::counted(false, len);
-    Some((
+    Ok((
         Placed {
             buffer: import.buffer.clone(),
             heap: import.backing.heap.clone(),
@@ -195,12 +303,21 @@ pub(crate) fn place(start: u64, len: u64) -> Option<(Placed, Arc<Import>)> {
             bias,
         },
         import,
+        reason,
     ))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn distinguishes_every_view_coverage_outcome() {
+        assert_eq!(cover_run(Cover::None), Err(Reason::NoView));
+        assert_eq!(cover_run(Cover::Holes), Err(Reason::Holes));
+        assert_eq!(cover_run(Cover::Scattered), Err(Reason::Scattered));
+        assert_eq!(cover_run(Cover::Run(7, 0x20000)), Ok((7, 0x20000)));
+    }
+
     #[test]
     fn native_buffer_keeps_the_section_range_after_shadow_release() {
         let device = super::super::tests::warp().expect("WARP device");
