@@ -277,6 +277,13 @@ fn plan_copy<'a>(
     Copy { runs, pairs }
 }
 
+/// Split a direct read into the same bounded pieces used by the workers.
+const DIRECT_CHUNK: usize = 64 << 10;
+
+fn direct_pieces(source: usize, target: usize, len: usize) -> impl Iterator<Item = (usize, usize, usize)> {
+    (0..len).step_by(DIRECT_CHUNK).map(move |off| (source + off, target + off, (len - off).min(DIRECT_CHUNK)))
+}
+
 /// Takes what `dirty` sends up out of the CPU sides (or safely from title
 /// memory for zero-staging direct VRAM windows).
 pub(super) fn take(host: &Host, dirty: &[(std::sync::Arc<Shadow>, Vec<(usize, usize)>)]) -> Option<Own> {
@@ -301,10 +308,16 @@ pub(super) fn take(host: &Host, dirty: &[(std::sync::Arc<Shadow>, Vec<(usize, us
     };
     let mut moves: Vec<(usize, usize, usize)> = Vec::new();
     let mut direct_moves: Vec<(usize, usize, usize)> = Vec::new();
+    let mut direct_bytes = 0u64;
+    let mut direct_runs = 0;
     for ((shadow, _), copy) in dirty.iter().zip(&copies) {
         if shadow.card_direct() {
             let from = shadow.span().0 as usize;
-            direct_moves.extend(copy.runs.iter().map(|&(a, to, n)| (from + a, memory.data + to as usize, n)));
+            direct_runs += copy.runs.len();
+            for &(offset, target, len) in &copy.runs {
+                direct_bytes += len as u64;
+                direct_moves.extend(direct_pieces(from + offset, memory.data + target as usize, len));
+            }
         } else {
             let from = shadow.card_data() as usize;
             moves.extend(copy.runs.iter().map(|&(a, to, n)| (from + a, memory.data + to as usize, n)));
@@ -345,46 +358,29 @@ pub(super) fn take(host: &Host, dirty: &[(std::sync::Arc<Shadow>, Vec<(usize, us
         let _p2_sp = crate::phase2_prof::span(crate::phase2_prof::t::SEND_PAIRS);
         crate::land::each_under(work.len(), &one);
     }
-    let total_moved: u64 = moves.iter().chain(&direct_moves).map(|m| m.2 as u64).sum();
+    let total_moved = direct_bytes + moves.iter().map(|m| m.2 as u64).sum::<u64>();
     STATS[0].fetch_add(total_moved, Ordering::Relaxed);
-    STATS[1].fetch_add((moves.len() + direct_moves.len()) as u64, Ordering::Relaxed);
+    STATS[1].fetch_add((moves.len() + direct_runs) as u64, Ordering::Relaxed);
     STATS[2].fetch_add(copies.iter().map(|c| u64::from(c.pairs.1)).sum(), Ordering::Relaxed);
     if !moves.is_empty() {
         let _p2_ca = crate::phase2_prof::span(crate::phase2_prof::t::CB_SEND_COPY_ALL);
         crate::shadow::copy_all(moves);
     }
-    let direct_total: u64 = direct_moves.iter().map(|m| m.2 as u64).sum();
     if !direct_moves.is_empty() {
         let _p2_sd = crate::phase2_prof::span(crate::phase2_prof::t::SEND_DIRECT);
-        const CHUNK: usize = 64 << 10;
-        let direct_bytes = direct_total as usize;
-        if direct_bytes >= CHUNK || direct_moves.len() >= 16 {
-            let mut parts: Vec<(usize, usize, usize)> = Vec::with_capacity(direct_moves.len() + direct_bytes / CHUNK);
-            for (src, dst, len) in direct_moves {
-                let mut off = 0;
-                while off < len {
-                    let n = (len - off).min(CHUNK);
-                    parts.push((src + off, dst + off, n));
-                    off += n;
-                }
-            }
-            if parts.len() > 1 {
-                crate::land::each_under(parts.len(), &|i| {
-                    let (src, dst, len) = parts[i];
-                    crate::host::copy_mapped(dst as *mut u8, src as *const u8, len, false);
-                });
-            } else if let Some(&(src, dst, len)) = parts.first() {
-                crate::host::copy_mapped(dst as *mut u8, src as *const u8, len, false);
-            }
+        let copy = |i: usize| {
+            let (src, dst, len) = direct_moves[i];
+            crate::host::copy_mapped(dst as *mut u8, src as *const u8, len, false);
+        };
+        if direct_moves.len() > 1 && (direct_bytes >= DIRECT_CHUNK as u64 || direct_runs >= 16) {
+            crate::land::each_under(direct_moves.len(), &copy);
         } else {
-            for (src, dst, len) in direct_moves {
-                crate::host::copy_mapped(dst as *mut u8, src as *const u8, len, false);
-            }
+            (0..direct_moves.len()).for_each(copy);
         }
     }
     let elapsed_us = began.elapsed().as_micros() as u64;
     STATS[3].fetch_add(elapsed_us, Ordering::Relaxed);
-    DIRECT_STATS[0].fetch_add(direct_total, Ordering::Relaxed);
+    DIRECT_STATS[0].fetch_add(direct_bytes, Ordering::Relaxed);
     DIRECT_STATS[1].fetch_add(total_moved, Ordering::Relaxed);
     DIRECT_STATS[2].fetch_add(elapsed_us, Ordering::Relaxed);
     static LAST_SEND_LOG: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -495,6 +491,22 @@ impl Own {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn direct_read_pieces_preserve_exact_source_and_target_spans() {
+        let src = 0x1234;
+        let dst = 0xabc0;
+        assert_eq!(direct_pieces(src, dst, 0).count(), 0);
+        assert_eq!(direct_pieces(src, dst, DIRECT_CHUNK).collect::<Vec<_>>(), [(src, dst, DIRECT_CHUNK)]);
+        assert_eq!(
+            direct_pieces(src, dst, 2 * DIRECT_CHUNK + 3).collect::<Vec<_>>(),
+            [
+                (src, dst, DIRECT_CHUNK),
+                (src + DIRECT_CHUNK, dst + DIRECT_CHUNK, DIRECT_CHUNK),
+                (src + 2 * DIRECT_CHUNK, dst + 2 * DIRECT_CHUNK, 3),
+            ]
+        );
+    }
 
     /// Unset, as before: 768 MiB, 256 MiB in the card's memory. An asked
     /// limit wins.

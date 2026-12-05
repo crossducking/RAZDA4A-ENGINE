@@ -904,14 +904,19 @@ fn joined(mut ranges: Vec<(usize, usize)>) -> Vec<(usize, usize)> {
     // (The sort that finds what is in order already: they come as a few
     // stretches of tens of thousands in order, put behind one another.)
     ranges.sort();
-    let mut out: Vec<(usize, usize)> = Vec::with_capacity(ranges.len());
-    for (from, to) in ranges {
-        match out.last_mut() {
-            Some(last) if from <= last.1 => last.1 = last.1.max(to),
-            _ => out.push((from, to)),
+    let mut used = 0;
+    for i in 0..ranges.len() {
+        let (from, to) = ranges[i];
+        if used > 0 && from <= ranges[used - 1].1 {
+            let last = &mut ranges[used - 1];
+            last.1 = last.1.max(to);
+        } else {
+            ranges[used] = (from, to);
+            used += 1;
         }
     }
-    out
+    ranges.truncate(used);
+    ranges
 }
 
 /// Runs of pieces to hash again (`Host::card_before`), those that overlap
