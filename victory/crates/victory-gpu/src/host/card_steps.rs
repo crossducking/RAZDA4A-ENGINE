@@ -1295,52 +1295,109 @@ impl Host {
     }
 }
 
-/// Bounded, opt-in snapshots. The additional plans are observational and
-/// never choose or execute GPU work.
+/// Bounded, opt-in snapshots. The diagnostic plans never choose GPU work.
+#[cfg(feature = "diagnostics")]
+pub(crate) fn fill_dep_enabled() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var_os("VICTORY_FILL_DEP_TRACE").is_some_and(|v| v == "1"))
+}
+
+#[cfg(feature = "diagnostics")]
+static FILL_DEP_ARMED: AtomicBool = AtomicBool::new(false);
+
+#[cfg(feature = "diagnostics")]
+pub(crate) fn trace_recording() -> bool {
+    FILL_DEP_ARMED.load(Ordering::Acquire)
+}
+
 #[cfg(feature = "diagnostics")]
 pub(crate) fn trace_armed() -> bool {
+    static MIN_FRAME: OnceLock<u64> = OnceLock::new();
     static PATH: OnceLock<Option<std::ffi::OsString>> = OnceLock::new();
-    static STATE: Mutex<(bool, Option<std::time::Instant>)> = Mutex::new((false, None));
-    let Some(path) = PATH.get_or_init(|| std::env::var_os("VICTORY_FILL_DEP_GATE").filter(|p| !p.is_empty())) else { return true };
-    let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
-    if state.0 { return true; }
-    if state.1.is_none_or(|t| t.elapsed() >= std::time::Duration::from_millis(500)) {
-        state.1 = Some(std::time::Instant::now());
-        state.0 = std::path::Path::new(path).is_file();
+    static LAST_POLL: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+    if !fill_dep_enabled() {
+        return false;
     }
-    state.0
+    if FILL_DEP_ARMED.load(Ordering::Acquire) {
+        return true;
+    }
+    let min_frame = *MIN_FRAME.get_or_init(|| {
+        std::env::var("VICTORY_FILL_DEP_MIN_FRAME").ok().and_then(|v| v.parse().ok()).unwrap_or(0)
+    });
+    if crate::frame::current() < min_frame {
+        return false;
+    }
+    let Some(path) = PATH.get_or_init(|| std::env::var_os("VICTORY_FILL_DEP_GATE").filter(|p| !p.is_empty())) else {
+        FILL_DEP_ARMED.store(true, Ordering::Release);
+        return true;
+    };
+    if let Ok(mut last) = LAST_POLL.try_lock()
+        && last.is_none_or(|t| t.elapsed() >= std::time::Duration::from_millis(500))
+    {
+        *last = Some(std::time::Instant::now());
+        if std::path::Path::new(path).is_file() {
+            FILL_DEP_ARMED.store(true, Ordering::Release);
+        }
+    }
+    FILL_DEP_ARMED.load(Ordering::Acquire)
+}
+
+#[cfg(feature = "diagnostics")]
+fn trace_source(src: usize, len: usize) -> bool {
+    matches!(len, 32 | 48) && src >= 0xb10000 && src.saturating_add(len) <= 0xb10000 + 0xae00000
 }
 
 #[cfg(feature = "diagnostics")]
 fn trace_small_refusal(written: &[(usize, usize)], runs: &[&HostList], why: &str) {
-    static ENABLED: OnceLock<bool> = OnceLock::new();
-    static MIN_FRAME: OnceLock<u64> = OnceLock::new();
     static CAPTURE: Mutex<(u32, Option<std::time::Instant>)> = Mutex::new((0, None));
-    if !*ENABLED.get_or_init(|| std::env::var_os("VICTORY_FILL_DEP_TRACE").is_some_and(|v| v == "1")) {
+    if !trace_armed() {
         return;
     }
-    if !trace_armed() { return; }
-    let min_frame = *MIN_FRAME.get_or_init(|| std::env::var("VICTORY_FILL_DEP_MIN_FRAME").ok().and_then(|v| v.parse().ok()).unwrap_or(0));
-    if crate::frame::current() < min_frame { return; }
-    let (does, steps, targets) = does_of(written, runs);
-    let Some((first, &(Does::Fill { src, len, .. }))) = does.iter().enumerate()
-        .find(|(_, d)| matches!(d, Does::Fill { src, len: 32 | 48, asked: true, .. } if *src >= 0xb10000 && src.saturating_add(match d { Does::Fill { len, .. } => *len, _ => 0 }) <= 0xb10000 + 0xae00000)) else { return };
     let mut capture = CAPTURE.lock().unwrap_or_else(|e| e.into_inner());
-    if capture.0 >= 4 || capture.1.is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(10)) { return; }
+    if capture.0 >= 4 || capture.1.is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(10)) {
+        return;
+    }
+    // Scan the recorded steps without rebuilding and cloning all three plan vectors
+    // on refusals with no matching fill.
+    if !runs.iter().any(|list| {
+        list.deferred().copies.iter().any(|step| {
+            matches!(step, Step::Fill(_, src, len, _) if trace_source(*src, *len) && read_blocked(written, *src, *len))
+        })
+    }) {
+        return;
+    }
+    let (does, steps, targets) = does_of(written, runs);
+    let Some((first, &Does::Fill { src, len, .. })) = does.iter().enumerate().find(|(_, d)| {
+        matches!(d, Does::Fill { src, len, asked: true, .. } if trace_source(*src, *len))
+    }) else {
+        return;
+    };
     capture.0 += 1;
     capture.1 = Some(std::time::Instant::now());
     let sample = capture.0;
     drop(capture);
     let writer_id = {
         let line = line();
-        let mut ids = writers(&line.line).into_iter().chain(line.landing.iter().map(|w| Writer { shadow: w.shadow.clone(), ..*w }))
-            .filter(|w| meet((src, src.saturating_add(len)), (w.from, w.to)))
-            .map(|w| w.shadow.as_ref().map(|s| s.id())).collect::<Vec<_>>();
-        ids.sort_unstable();
-        ids.dedup();
-        if ids.len() == 1 { ids[0] } else { None }
+        let mut unique = None;
+        let mut ambiguous = false;
+        for writer in writers(&line.line).iter().chain(&line.landing) {
+            if !meet((src, src + len), (writer.from, writer.to)) {
+                continue;
+            }
+            let Some(shadow) = &writer.shadow else {
+                ambiguous = true;
+                break;
+            };
+            let id = shadow.id();
+            if unique.is_some_and(|known| known != id) {
+                ambiguous = true;
+                break;
+            }
+            unique = Some(id);
+        }
+        if ambiguous { None } else { unique }
     };
-    crate::shadow::fill_dep_trace_select(src, len, writer_id);
+    crate::shadow::fill_dep_trace_select(sample, src, len, writer_id);
     let target = match &targets[first] {
         Some(FillTo::Slot(heap, index)) => Some((*heap, *index)),
         _ => None,
@@ -1369,48 +1426,54 @@ fn trace_small_refusal(written: &[(usize, usize)], runs: &[&HostList], why: &str
     for (i, d) in does.iter().enumerate() {
         if let Does::Copy { dst, src, len, .. } | Does::Placed { dst, src, len } = *d {
             if ranges.iter().any(|&(a, b)| meet((a, b), (src, src.saturating_add(len))) || meet((a, b), (dst, dst.saturating_add(len)))) {
-                tracing::info!(location = ?location(i), step = ?d, "fill dependency trace: intersecting ordered copy");
+                tracing::info!(sample, location = ?location(i), step = ?d, "fill dependency trace: intersecting ordered copy");
                 ranges.push((src, src.saturating_add(len)));
                 ranges.push((dst, dst.saturating_add(len)));
                 if ranges.len() >= 33 { break; }
             }
         }
     }
-    let line = line();
-    for item in &line.line {
-        if let Late::Run(flight) = item {
-            for &i in &flight.order {
-                let host = flight.lists[i].host();
-                for (step, d) in host.deferred().copies.iter().enumerate() {
-                    if let Step::GpuWrite(_, at, len) = d {
-                        if ranges.iter().any(|&r| meet(r, (*at, at.saturating_add(*len)))) {
-                            tracing::info!(flight = flight.number, list = ?(host as *const HostList), command_list = host.list.as_raw() as usize, step, from = format_args!("{at:#x}"), len, "fill dependency trace: declared GPU writer");
+    let mut declarations = Vec::new();
+    {
+        let line = line();
+        'flights: for item in &line.line {
+            if let Late::Run(flight) = item {
+                for &i in &flight.order {
+                    let host = flight.lists[i].host();
+                    let deferred = host.deferred();
+                    for (step, d) in deferred.copies.iter().enumerate() {
+                        if let Step::GpuWrite(shadow, at, len) = d
+                            && ranges.iter().any(|&r| meet(r, (*at, at.saturating_add(*len))))
+                        {
+                            let candidates: Vec<_> = deferred.fill_dep_shaders.iter()
+                                .filter(|(id, _)| *id == shadow.id() && *at == 0xb10000 && *len <= 0xae00000)
+                                .map(|(_, shader)| shader.hash.clone())
+                                .collect();
+                            declarations.push((flight.number, i, host.list.as_raw() as usize, step, *at, *len, shadow.id(), candidates));
+                            if declarations.len() == 32 {
+                                break 'flights;
+                            }
                         }
                     }
                 }
             }
         }
     }
-    drop(line);
-    let wide = WIDE_WRITES.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(wide) = wide.as_ref() {
-        for (&(from, to, pipeline), (count, shaders)) in wide {
-            if ranges.iter().any(|&r| meet(r, (from, to))) {
-                tracing::info!(from = format_args!("{from:#x}"), to = format_args!("{to:#x}"), pipeline, count, shaders, "fill dependency trace: matching wide-write census (not attributed to flight)");
-            }
-        }
+    for (flight, list, command_list, step, from, len, shadow_id, candidates) in declarations {
+        tracing::info!(sample, flight, list, command_list, step, from = format_args!("{from:#x}"), len,
+            shadow_id, ?candidates, "fill dependency trace: declared GPU writer and candidate table shaders");
     }
 }
 
 #[cfg(feature = "diagnostics")]
 fn trace_planned_ops(ops: &[Op]) {
-    static ENABLED: OnceLock<bool> = OnceLock::new();
-    static MIN_FRAME: OnceLock<u64> = OnceLock::new();
     static CAPTURE: Mutex<(u32, Option<std::time::Instant>)> = Mutex::new((0, None));
-    if !*ENABLED.get_or_init(|| std::env::var_os("VICTORY_FILL_DEP_TRACE").is_some_and(|v| v == "1")) { return; }
-    if !trace_armed() { return; }
-    if crate::frame::current() < *MIN_FRAME.get_or_init(|| std::env::var("VICTORY_FILL_DEP_MIN_FRAME").ok().and_then(|v| v.parse().ok()).unwrap_or(0)) { return; }
-    let Some(fill) = ops.iter().find(|o| matches!(o.len, 32 | 48) && o.from.1 >= 0xb10000 && o.from.1.saturating_add(o.len) <= 0xb10000 + 0xae00000 && matches!(o.to, To::Slot(..))) else { return };
+    if !trace_armed() {
+        return;
+    }
+    let Some(fill) = ops.iter().find(|o| trace_source(o.from.1, o.len) && matches!(o.to, To::Slot(..))) else {
+        return;
+    };
     let mut capture = CAPTURE.lock().unwrap_or_else(|e| e.into_inner());
     if capture.0 >= 4 || capture.1.is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(10)) { return; }
     capture.0 += 1;

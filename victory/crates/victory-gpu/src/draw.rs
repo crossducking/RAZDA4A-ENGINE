@@ -233,7 +233,7 @@ thread_local! {
     /// stage's shader can store to buffers (`Translated::stores`).
     static STORES: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
     #[cfg(feature = "diagnostics")]
-    static FILL_DEP_SHADER: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+    static FILL_DEP_SHADER: std::cell::RefCell<Option<(usize, std::sync::Arc<crate::pipeline::Shader>)>> = const { std::cell::RefCell::new(None) };
     /// While `State::early_textures` runs the texture pass: the
     /// milliseconds and the bytes that run may take, in place of the
     /// pass's own per frame.
@@ -2370,18 +2370,22 @@ impl State {
         let mut stage_tables_overflow: Vec<Few<(u8, u32), 16>> = Vec::new();
         for (idx, stage) in p.stages.iter().enumerate() {
             let t = stage.translated();
-            #[cfg(feature = "diagnostics")]
-            if fill_dep_enabled() {
-                FILL_DEP_SHADER.set(Some(stage.shader.hash.to_string()));
-            }
             STORES.set(t.stores);
             if t.stores && crate::picked::on() && crate::picked::picks(&stage.shader, &t.picks) {
                 crate::picked::runs_in(list);
             }
+            #[cfg(feature = "diagnostics")]
+            let made = if crate::host::card_steps::trace_recording() && (t.stores || !write_skip()) {
+                let previous = FILL_DEP_SHADER.replace(Some((list as *const HostList as usize, stage.shader.clone())));
+                let made = self.tables(list, &t.tables, guest_compute);
+                FILL_DEP_SHADER.set(previous);
+                made
+            } else {
+                self.tables(list, &t.tables, guest_compute)
+            };
+            #[cfg(not(feature = "diagnostics"))]
             let made = self.tables(list, &t.tables, guest_compute);
             STORES.set(true);
-            #[cfg(feature = "diagnostics")]
-            FILL_DEP_SHADER.set(None);
             if made.iter().any(|m| m.1 == u32::MAX) {
                 once!("a draw whose descriptor table found no free slots is dropped");
                 return false;
@@ -7226,7 +7230,7 @@ fn readable(list: &HostList, kind: ResourceType, view: &View) -> bool {
                 #[cfg(feature = "diagnostics")]
                 {
                     crate::host::wide_write(address, len, 0);
-                    fill_dep_declaration(list, address, len);
+                    fill_dep_declaration(list, &shadow, address, len);
                 }
                 shadow.gpu_writes(list, address, len);
                 crate::port_cbv::mark_gpu_written(shadow.id());
@@ -7293,24 +7297,16 @@ fn readable(list: &HostList, kind: ResourceType, view: &View) -> bool {
 }
 
 #[cfg(feature = "diagnostics")]
-fn fill_dep_enabled() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_FILL_DEP_TRACE").is_some_and(|v| v == "1"))
-}
-
-#[cfg(feature = "diagnostics")]
-fn fill_dep_declaration(list: &HostList, address: u64, len: u64) {
-    if !fill_dep_enabled() || address != 0xb10000 || len != 0xae00000 || !crate::host::card_steps::trace_armed() { return; }
-    static MIN_FRAME: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
-    if crate::frame::current() < *MIN_FRAME.get_or_init(|| std::env::var("VICTORY_FILL_DEP_MIN_FRAME").ok().and_then(|v| v.parse().ok()).unwrap_or(0)) { return; }
-    static SEEN: std::sync::Mutex<Vec<(usize, u64, u64, String)>> = std::sync::Mutex::new(Vec::new());
+fn fill_dep_declaration(list: &HostList, shadow: &crate::shadow::Shadow, address: u64, len: u64) {
+    if address != 0xb10000 || len != 0xae00000 || !crate::host::card_steps::trace_armed() {
+        return;
+    }
     FILL_DEP_SHADER.with_borrow(|shader| {
-        let Some(shader) = shader else { return };
-        let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
-        let key = (list.list.as_raw() as usize, address, len, shader.clone());
-        if seen.len() >= 512 || seen.contains(&key) { return; }
-        tracing::info!(frame = crate::frame::current(), command_list = key.0, address = format_args!("{address:#x}"), len, shader, "fill dependency trace: table UAV declared by shader");
-        seen.push(key);
+        if let Some((owner, shader)) = shader
+            && *owner == list as *const HostList as usize
+        {
+            list.note_fill_dep_shader(shadow.id(), shader);
+        }
     });
 }
 

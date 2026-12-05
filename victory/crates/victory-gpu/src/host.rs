@@ -3403,6 +3403,9 @@ struct Deferred {
     /// memory (host copy, address, bytes): declaring them again would
     /// change nothing.
     gpu_written: std::collections::HashSet<(usize, usize, usize), std::hash::BuildHasherDefault<AddressHash>>,
+    /// Candidate shaders for the traced wide UAV, local to this recording.
+    #[cfg(feature = "diagnostics")]
+    fill_dep_shaders: Vec<(u64, std::sync::Arc<crate::pipeline::Shader>)>,
     /// Scratch memory [`HostList::fill_scratch`] fills since the list last
     /// wrote title memory (source, bytes): its host address.
     filled: std::collections::HashMap<(usize, usize), u64, std::hash::BuildHasherDefault<AddressHash>>,
@@ -8929,6 +8932,17 @@ impl HostList {
             deferred
                 .copies
                 .push(Step::Refresh(shadow.clone(), address, len));
+        }
+    }
+
+    #[cfg(feature = "diagnostics")]
+    pub(crate) fn note_fill_dep_shader(&self, shadow: u64, shader: &std::sync::Arc<crate::pipeline::Shader>) {
+        let mut deferred = self.deferred();
+        let candidates = &mut deferred.fill_dep_shaders;
+        if candidates.len() < 32
+            && !candidates.iter().any(|(id, known)| *id == shadow && std::sync::Arc::ptr_eq(known, shader))
+        {
+            candidates.push((shadow, shader.clone()));
         }
     }
 

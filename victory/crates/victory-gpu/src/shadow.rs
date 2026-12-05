@@ -3575,22 +3575,139 @@ unsafe impl Send for Shadow {}
 unsafe impl Sync for Shadow {}
 
 #[cfg(feature = "diagnostics")]
-static FILL_DEP_TARGET: std::sync::Mutex<Option<(usize, usize, u64, std::time::Instant)>> = std::sync::Mutex::new(None);
-#[cfg(feature = "diagnostics")]
-static FILL_DEP_ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+struct FillDepTarget {
+    sample: u32,
+    source: usize,
+    len: usize,
+    shadow_id: u64,
+    remaining: u64,
+    selected: std::time::Instant,
+}
 
-/// Observe only the selected small source in the next overlapping relay merge.
 #[cfg(feature = "diagnostics")]
-pub(crate) fn fill_dep_trace_select(src: usize, len: usize, shadow_id: Option<u64>) {
-    if std::env::var_os("VICTORY_FILL_DEP_TRACE").is_some_and(|v| v == "1") {
-        let Some(shadow_id) = shadow_id else {
-            tracing::info!(source = format_args!("{src:#x}"), len, "fill dependency trace: ambiguous or missing writer shadow; no comparison");
+static FILL_DEP_TARGET: std::sync::Mutex<Option<FillDepTarget>> = std::sync::Mutex::new(None);
+// The source is nonzero. This also keeps unrelated pieces off the mutex.
+#[cfg(feature = "diagnostics")]
+static FILL_DEP_SOURCE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Observe already-fetched pieces of one small source without scheduling a fetch.
+#[cfg(feature = "diagnostics")]
+pub(crate) fn fill_dep_trace_select(sample: u32, source: usize, len: usize, shadow_id: Option<u64>) {
+    let Some(shadow_id) = shadow_id else {
+        tracing::info!(sample, source = format_args!("{source:#x}"), len,
+            "fill dependency trace: ambiguous or missing writer shadow; no comparison");
+        return;
+    };
+    let mut slot = FILL_DEP_TARGET.lock().unwrap_or_else(|e| e.into_inner());
+    *slot = Some(FillDepTarget {
+        sample,
+        source,
+        len,
+        shadow_id,
+        remaining: (1 << len) - 1,
+        selected: std::time::Instant::now(),
+    });
+    FILL_DEP_SOURCE.store(source, Ordering::Release);
+    drop(slot);
+    tracing::info!(sample, source = format_args!("{source:#x}"), len, shadow_id,
+        "fill dependency trace: selected; no relay comparison yet");
+}
+
+#[cfg(feature = "diagnostics")]
+fn fill_dep_compare_range(
+    source: usize, remaining: &mut u64, start: usize, lo: usize, now: &[u8], held: &[u8], skip: &[(usize, usize)],
+) -> (usize, usize, usize) {
+    let mut compared = 0;
+    let mut changed = 0;
+    let mut excluded = 0;
+    for (i, (&gpu, &cpu)) in now.iter().zip(held).enumerate() {
+        let address = lo + i;
+        let bit = 1 << (start + address - source);
+        if *remaining & bit == 0 {
+            continue;
+        }
+        // A dirty byte can be compared on a later fetch, after its upload.
+        if skip.iter().any(|&(from, to)| from <= address && address < to) {
+            excluded += 1;
+            continue;
+        }
+        *remaining &= !bit;
+        compared += 1;
+        changed += usize::from(gpu != cpu);
+    }
+    (compared, changed, excluded)
+}
+
+#[cfg(all(test, feature = "diagnostics"))]
+#[test]
+fn fill_dep_compares_split_pieces_and_retries_excluded_bytes() {
+    let source = 100;
+    let mut remaining = 0xff;
+    assert_eq!(
+        fill_dep_compare_range(source, &mut remaining, 90, 10, &[3, 5, 6, 8], &[3, 4, 4, 8], &[(12, 13)]),
+        (3, 1, 1),
+    );
+    assert_eq!(
+        fill_dep_compare_range(source, &mut remaining, 104, 0, &[1, 2, 3, 4], &[1, 2, 3, 4], &[]),
+        (4, 0, 0),
+    );
+    assert_eq!(remaining, 0b100);
+    assert_eq!(
+        fill_dep_compare_range(source, &mut remaining, 90, 10, &[3, 4, 6, 8], &[3, 4, 4, 8], &[]),
+        (1, 1, 0),
+    );
+    assert_eq!(remaining, 0);
+}
+
+#[cfg(feature = "diagnostics")]
+impl Shadow {
+    fn trace_fill_dep_piece(
+        &self, at: usize, gpu: &[u8], held: &[u8], fetched_after: u64,
+        with_skip: impl FnOnce(usize, usize, &mut dyn FnMut(&[(usize, usize)])),
+    ) {
+        let source = FILL_DEP_SOURCE.load(Ordering::Acquire);
+        let start = self.start as usize;
+        let base = start + at;
+        if source == 0 || source >= base + gpu.len() || source + 48 <= base {
+            return;
+        }
+        let mut slot = FILL_DEP_TARGET.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(target) = slot.as_mut().filter(|target| target.source == source && target.shadow_id == self.id()) else {
             return;
         };
-        if let Some(end) = src.checked_add(len) {
-            *FILL_DEP_TARGET.lock().unwrap_or_else(|e| e.into_inner()) = Some((src, end, shadow_id, std::time::Instant::now()));
-            FILL_DEP_ACTIVE.store(true, std::sync::atomic::Ordering::Release);
-            tracing::info!(source = format_args!("{src:#x}"), len, shadow_id, "fill dependency trace: selected; no relay comparison yet");
+        let FillDepTarget { sample, len, shadow_id, .. } = *target;
+        if target.selected.elapsed() > std::time::Duration::from_secs(5) {
+            let unchecked = target.remaining.count_ones();
+            *slot = None;
+            FILL_DEP_SOURCE.store(0, Ordering::Release);
+            drop(slot);
+            tracing::info!(sample, source = format_args!("{source:#x}"), source_len = len, unchecked,
+                "fill dependency trace: selection expired");
+            return;
+        }
+        let lo = base.max(source);
+        let hi = (base + gpu.len()).min(source + len);
+        if lo >= hi {
+            return;
+        }
+        let mut result = (0, 0, 0);
+        with_skip(lo - start, hi - start, &mut |skip| {
+            let bytes = lo - base..hi - base;
+            result = fill_dep_compare_range(source, &mut target.remaining, start, lo - start,
+                &gpu[bytes.clone()], &held[bytes], skip);
+        });
+        let (compared, changed, excluded) = result;
+        let unchecked = target.remaining.count_ones();
+        if unchecked == 0 {
+            *slot = None;
+            FILL_DEP_SOURCE.store(0, Ordering::Release);
+        }
+        drop(slot);
+        if compared != 0 || excluded != 0 {
+            tracing::info!(sample, source = format_args!("{source:#x}"), source_len = len,
+                covered_from = format_args!("{lo:#x}"), covered_len = hi - lo, compared, changed,
+                excluded, unchecked, fetched_after, shadow_id,
+                "fill dependency trace: fetched GPU bytes versus CPU shadow; writer unavailable");
         }
     }
 }
@@ -5347,45 +5464,13 @@ impl Shadow {
         // holds the lock held here.
         let held = unsafe { std::slice::from_raw_parts_mut(self.data.add(at), gpu.len()) };
         #[cfg(feature = "diagnostics")]
-        if FILL_DEP_ACTIVE.load(std::sync::atomic::Ordering::Acquire) {
-            let mut target = FILL_DEP_TARGET.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some((from, to, shadow_id, selected)) = *target {
-                if selected.elapsed() > std::time::Duration::from_secs(5) {
-                    tracing::info!(source = format_args!("{from:#x}"), source_len = to - from,
-                        "fill dependency trace: expired without relay comparison");
-                    *target = None;
-                    FILL_DEP_ACTIVE.store(false, std::sync::atomic::Ordering::Release);
-                } else if self.id() == shadow_id {
-                let base = start.saturating_add(at);
-                let lo = from.max(base);
-                let hi = to.min(base.saturating_add(gpu.len()));
-                if lo < hi {
-                    let (a, b) = (lo - start, hi - start);
-                    let skip = {
-                        let dirty = card.dirty.lock().unwrap_or_else(|e| e.into_inner());
-                        let sent = card.sent.lock().unwrap_or_else(|e| e.into_inner());
-                        let mut skip: Vec<_> = dirty.iter().copied().filter(|&(x, y)| x < b && y > a).collect();
-                        sent.near(fetched_after, a, b, &mut skip);
-                        skip
-                    };
-                    let mut compared = 0usize;
-                    let mut changed = 0usize;
-                    for (x, y) in outside(a, b, skip) {
-                        for i in x..y {
-                            compared += 1;
-                            changed += usize::from(gpu[i - at] != held[i - at]);
-                        }
-                    }
-                    tracing::info!(source = format_args!("{from:#x}"), source_len = to - from,
-                        covered_from = format_args!("{lo:#x}"), covered_len = hi - lo,
-                        compared, changed, excluded = hi - lo - compared, fetched_after, shadow_id,
-                        "fill dependency trace: relay comparison; equal does not exclude same-value writes");
-                    *target = None;
-                    FILL_DEP_ACTIVE.store(false, std::sync::atomic::Ordering::Release);
-                }
-                }
-            }
-        }
+        self.trace_fill_dep_piece(at, gpu, held, fetched_after, |a, b, compare| {
+            let dirty = card.dirty.lock().unwrap_or_else(|e| e.into_inner());
+            let sent = card.sent.lock().unwrap_or_else(|e| e.into_inner());
+            let mut skip: Vec<_> = dirty.iter().copied().filter(|&(x, y)| x < b && y > a).collect();
+            sent.near(fetched_after, a, b, &mut skip);
+            compare(&skip);
+        });
         let Some(first) = first_difference(gpu, held) else {
             return 0;
         };
@@ -5501,6 +5586,14 @@ impl Shadow {
         for &(lo, hi, now) in pieces {
             if lo >= hi || hi > self.len as usize {
                 continue;
+            }
+            #[cfg(feature = "diagnostics")]
+            if FILL_DEP_SOURCE.load(Ordering::Acquire) != 0 {
+                // SAFETY: the same fetched bytes and CPU shadow bytes that
+                // the merge below uses, under its read lock and before it mutates either side.
+                let gpu = unsafe { std::slice::from_raw_parts(now as *const u8, hi - lo) };
+                let held = unsafe { std::slice::from_raw_parts(self.data.add(lo), hi - lo) };
+                self.trace_fill_dep_piece(lo, gpu, held, fetched_after, |_, _, compare| compare(&skip));
             }
             let near: Vec<(usize, usize)> = skip.iter().copied().filter(|&(a, b)| a < hi && b > lo).collect();
             let parts: Vec<(usize, usize)> = outside(lo, hi, near).into_iter().map(|(a, b)| (a - lo, b - lo)).collect();
