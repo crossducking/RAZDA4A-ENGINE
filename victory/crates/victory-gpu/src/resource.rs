@@ -2921,7 +2921,8 @@ fn hand_out_resource(
     #[cfg(windows)]
     if desc.dimension == BUFFER {
         let at = std::ptr::from_ref::<Resource>(&resource) as usize;
-        crate::shadow::register(at, resource.data() as u64, desc.width);
+        let read_only_placed = desc.flags == 0 && !matches!(resource.backing, Backing::Committed(_));
+        crate::shadow::register_buffer(at, resource.data() as u64, desc.width, read_only_placed);
     }
     object::hand_out(RESOURCE, resource, iid, &RESOURCE_IIDS, out)
 }

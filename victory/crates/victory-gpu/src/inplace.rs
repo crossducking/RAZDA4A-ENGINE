@@ -35,6 +35,8 @@
 //!   `VirtualProtect` fail with error 87), nor unmap a view in it. Pages
 //!   outside the opened part are free to change.
 
+pub(crate) mod xmem_range;
+
 use std::collections::BTreeMap;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -366,6 +368,7 @@ struct Views {
     /// Cached `ID3D12Heap` opened via `OpenExistingHeapFromFileMapping` per
     /// committed section handle (`None` if the driver refused it once).
     heaps: Vec<(usize, Option<ID3D12Heap>)>,
+    read_ranges: Vec<(usize, std::sync::Weak<xmem_range::Import>)>,
 }
 
 /// Read by many threads at once (write faults, landings), changed when the
@@ -377,6 +380,7 @@ static VIEWS: std::sync::RwLock<Views> = std::sync::RwLock::new(Views {
     sections: Vec::new(),
     whole: Vec::new(),
     heaps: Vec::new(),
+    read_ranges: Vec::new(),
 });
 
 fn section_heap(
@@ -441,6 +445,7 @@ pub fn title_memory_section(section: usize, bytes: u64, committed: bool) {
     // had it before (it stays mapped: someone may be writing through it).
     v.whole.retain(|w| w.0 != section);
     v.heaps.retain(|h| h.0 != section);
+    v.read_ranges.retain(|h| h.0 != section);
     v.sections.push((section, bytes, committed));
 }
 
@@ -450,6 +455,7 @@ pub fn title_memory_section_gone(section: usize) {
     let whole = {
         let mut v = views_mut();
         v.heaps.retain(|h| h.0 != section);
+        v.read_ranges.retain(|h| h.0 != section);
         let at = v.whole.iter().position(|w| w.0 == section);
         at.map(|i| v.whole.swap_remove(i).1)
     };

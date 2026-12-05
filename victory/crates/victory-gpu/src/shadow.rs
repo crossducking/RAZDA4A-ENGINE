@@ -126,6 +126,7 @@ pub(crate) struct Shadow {
     /// and the bytes from the buffer's first byte to `start` (the heap
     /// begins on a 64 KiB line; a title buffer need not).
     place: Option<(windows::Win32::Graphics::Direct3D12::ID3D12Heap, u64)>,
+    xmem_range: Option<Arc<crate::inplace::xmem_range::Import>>,
     /// Self weak handle for O(dirty) enrollment into [`DIRTY_CARDED`].
     self_weak: std::sync::OnceLock<std::sync::Weak<Shadow>>,
 }
@@ -3703,6 +3704,7 @@ impl Shadow {
             card_by_address: false,
             shared_pooled_bytes: 0,
             place: None,
+            xmem_range: None,
             self_weak: std::sync::OnceLock::new(),
         }
     }
@@ -5696,6 +5698,7 @@ mod land_tests {
 
 struct Entry {
     end: u64,
+    read_only_placed: bool,
     shadow: Option<Arc<Shadow>>,
 }
 
@@ -5771,10 +5774,15 @@ fn buffers_read() -> std::sync::RwLockReadGuard<'static, BTreeMap<(u64, usize), 
 
 /// A title buffer exists at `start` (`len` bytes).
 pub(crate) fn register(resource: usize, start: u64, len: u64) {
+    register_buffer(resource, start, len, false);
+}
+
+pub(crate) fn register_buffer(resource: usize, start: u64, len: u64, read_only_placed: bool) {
     buffers().insert(
         (start, resource),
         Entry {
             end: start + len,
+            read_only_placed,
             shadow: None,
         },
     );
@@ -5927,6 +5935,14 @@ fn lookup(address: u64, len: u64, any: bool) -> Option<Arc<Shadow>> {
         // title's 32-bit graphics heap in place, big or not.
         if let Some(placed) = crate::port::place_for(key.0, len, false) {
             entry.shadow = Some(Arc::new(Shadow::placed(placed, key.0, len, false)));
+            return entry.shadow.clone();
+        }
+        if entry.read_only_placed && crate::inplace::xmem_range::on()
+            && let Some((placed, import)) = crate::inplace::xmem_range::place(key.0, len)
+        {
+            let mut shadow = Shadow::placed(placed, key.0, len, false);
+            shadow.xmem_range = Some(import);
+            entry.shadow = Some(Arc::new(shadow));
             return entry.shadow.clone();
         }
         let uma_ok = !big || crate::inplace::stage3_uma_allows(size);

@@ -947,6 +947,8 @@ pub(crate) fn emit_breakdown(presented_total: u64) {
         stream.page_wr_requeued_delta,
     );
 
+    #[cfg(windows)]
+    crate::inplace::xmem_range::log();
     let leaks = take_leak_stats();
     tracing::info!(
         target: "phase2_prof",
