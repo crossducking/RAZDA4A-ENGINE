@@ -26,6 +26,14 @@ both measured arms from it. Review runtime pipeline creation and
 dropped draws in the measured interval before using the pair for a performance claim.
 The offline recipe list only covers pipelines encountered in the seed.
 
+The strict prime records any used-pipeline failure. This experiment's separately
+approved exception is the same known AMD compiler failure for compute key
+`0629334fc89d66f8cd24f4f5d4b88871` seen on the legacy route. If that is the
+sole failure, `stand2-qualify-known-quarantine.ps1` preserves the failed prime
+record, verifies 5,048 of 5,049 recipes and writes a separate qualification with
+the same fingerprint and quarantine for both placement modes. Retain the actual
+dispatch refusal logs for both measured arms.
+
 | Setting | A | B |
 | --- | --- | --- |
 | `VICTORY_PORT_CBV_PLACE` | `0` | `1` |
@@ -76,3 +84,9 @@ logical destination fills because the source read can be shared by multiple
 slots. These diagnostics exclude unrelated fills and distinguish reduced CPU work
 from staging more of the same slot fills on the GPU. Use the independent
 frame-time analyzer to select T60 through T120 and quantify runtime changes.
+
+Retain `PHASE2_PACING_STREAM` for both arms. Compare neutral mappings, null
+unmaps, page writes, texture uploads and deferred texture work over the same
+route. Inspect ordinary frames and intervals above 50 ms separately. The
+isolated GPU readback verifies CBV contents and fence reuse. Runtime evidence is
+needed to assess streaming and texture quality on the street.

@@ -57,8 +57,11 @@ foreach ($key in $off.settings.Keys) {
         throw "A/B settings differ for $key"
     }
 }
-foreach ($key in 'exe_sha256', 'save_inventory_sha256', 'route_sha256') {
+foreach ($key in 'exe_sha256', 'save_inventory_sha256', 'route_sha256', 'warm_result_sha256', 'warm_fingerprint') {
     if (!$off.result.$key -or $off.result.$key -ne $on.result.$key) { throw "A/B $key mismatch" }
+}
+if ($off.result.warm_quarantined_pipeline -cne $on.result.warm_quarantined_pipeline) {
+    throw 'A/B applied different pipeline quarantines'
 }
 $offBooks = @($off.result.cache_books.PSObject.Properties)
 $onBooks = @($on.result.cache_books.PSObject.Properties)
