@@ -780,6 +780,24 @@ fn heap_spread() -> bool {
     *ON.get_or_init(|| std::env::var_os("VICTORY_HEAP_SPREAD").is_none_or(|v| v != "0"))
 }
 
+/// Cached slots in this round-robin part that the normal candidate pass
+/// will not inspect. The candidates are sorted and may also contain writes
+/// from other parts. Absence from the buffer bitmap does not prove a
+/// descriptor is stale, so callers still validate the record.
+fn for_unlisted_sweep_slot(count: usize, part: u32, candidates: &[u32], mut visit: impl FnMut(u32)) {
+    let step = HEAP_ROUND as usize;
+    let mut next = part as usize;
+    for listed in candidates.iter().map(|&slot| slot as usize)
+        .filter(|&slot| slot < count && slot % step == part as usize)
+        .chain(std::iter::once(count))
+    {
+        for slot in (next..listed).step_by(step) {
+            visit(slot as u32);
+        }
+        next = listed + step;
+    }
+}
+
 /// The host copy and range the buffer view of each of a heap's slots reads
 /// ([`State::heap_buffers`]), by slot.
 #[cfg(test)]
@@ -921,41 +939,22 @@ impl BufferSweep {
         Some((entry.shadow.clone(), from, to))
     }
 
-    /// Evicts only slots in `part` whose title record or live status no longer matches,
-    /// keeping unchanged slots intact so they skip `mirror()` and `buffer_copy()`.
-    fn prune_stale_in_part(
+    /// Revalidates cached slots missing from the candidate snapshot.
+    fn prune_unlisted_in_part(
         &mut self,
         part: u32,
+        candidates: &[u32],
         heap: &crate::descriptor::Heap,
         host: &crate::descriptor::host::HostHeap,
     ) {
-        let step = HEAP_ROUND as usize;
-        let mut idx = part as usize;
-        while idx < self.slot_info.len() {
-            if let Some((old_key, _, _)) = self.slot_info[idx] {
-                let expected = self.slot_meta.get(idx).map_or(0, |m| m.0);
-                let still_valid = expected != 0
-                    && heap
-                        .handle(idx as u32)
-                        .is_some_and(|h| host.quick_record_matches(idx as u32, h, expected));
-                if !still_valid {
-                    self.slot_info[idx] = None;
-                    if let Some(m) = self.slot_meta.get_mut(idx) {
-                        *m = (0, false);
-                    }
-                    self.active_views = self.active_views.saturating_sub(1);
-                    if let Some(entry) = self.copies.get_mut(&old_key) {
-                        let (empty, became_dirty) = entry.remove_slot(idx as u32);
-                        if empty {
-                            self.copies.remove(&old_key);
-                        } else if became_dirty {
-                            self.dirty_copies.push(old_key);
-                        }
-                    }
+        for_unlisted_sweep_slot(self.slot_info.len(), part, candidates, |index| {
+            if self.has_slot(index) {
+                let (expected, _) = self.meta(index);
+                if expected == 0 || !heap.handle(index).is_some_and(|h| host.quick_record_matches(index, h, expected)) {
+                    self.set(index, None, 0, false);
                 }
             }
-            idx += step;
-        }
+        });
     }
 
     fn set(
@@ -1355,18 +1354,18 @@ fn heap_buffer_pass(heap: &crate::descriptor::Heap, host: &crate::descriptor::ho
     let picked_on = crate::picked::on();
     let slots = {
         let _p2_sl = crate::phase2_prof::span(crate::phase2_prof::t::HBP_SLOTS);
+        let spread_part = spread.then(|| ((if lazy { kept.passes / 4 } else { kept.passes }) % HEAP_ROUND) as u32);
         let mut slots = if all {
             kept.clear_all();
             host.buffer_slots()
-        } else if spread {
-            let part = ((if lazy { kept.passes / 4 } else { kept.passes }) % HEAP_ROUND) as u32;
-            kept.prune_stale_in_part(part, heap, host);
+        } else if let Some(part) = spread_part {
             let mut slots = host.buffer_slots_of::<{ HEAP_ROUND as u32 }>(part);
             if !changed.is_empty() {
                 slots.extend(changed);
                 slots.sort_unstable();
                 slots.dedup();
             }
+            kept.prune_unlisted_in_part(part, &slots, heap, host);
             slots
         } else {
             changed
@@ -1397,6 +1396,11 @@ fn heap_buffer_pass(heap: &crate::descriptor::Heap, host: &crate::descriptor::ho
                 }
                 skipped += 1;
                 return false;
+            }
+            // The one live check above also serves as spread validation.
+            // Retire stale cached ranges before looking up their replacements.
+            if spread_part.is_some_and(|part| index % HEAP_ROUND as u32 == part) && kept.has_slot(index) {
+                kept.set(index, None, 0, false);
             }
             true
         });
@@ -7568,6 +7572,33 @@ fn staging_budget_per_frame(vram_budget: Option<u64>) -> u64 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn spread_revalidates_each_cached_record_once_without_dropping_missing_candidates() {
+        let count = 16 * 1024;
+        let part = 3;
+        let cached: Vec<_> = (part..count as u32).step_by(16).collect();
+        let candidates: Vec<_> = (0..count as u32)
+            .filter(|&slot| (slot % 16 == part && slot % 5 != 0) || slot % 257 == 0)
+            .collect();
+        let mut unlisted = Vec::new();
+        super::for_unlisted_sweep_slot(count, part, &candidates, |index| unlisted.push(index));
+        let listed: Vec<_> = cached.iter().copied().filter(|index| candidates.binary_search(index).is_ok()).collect();
+        let mut checked = unlisted.clone();
+        checked.extend(&listed);
+        checked.sort_unstable();
+        assert_eq!(checked, cached);
+        assert!(listed.len() > cached.len() * 3 / 4);
+
+        // A live absent record stays cached and an absent stale record retires.
+        // Listed writes go through the normal live check and rebuild path.
+        let stale = |index: &u32| index % 7 == 0;
+        assert_eq!(
+            unlisted.iter().copied().filter(stale).count(),
+            cached.iter().copied().filter(stale).filter(|index| candidates.binary_search(index).is_err()).count()
+        );
+    }
+
+
     use super::{next_texture_recheck, staging_budget_per_frame};
 
     #[test]
