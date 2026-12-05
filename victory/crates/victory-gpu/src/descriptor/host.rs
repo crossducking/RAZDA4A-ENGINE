@@ -6414,6 +6414,10 @@ fn null_view(at: D3D12_CPU_DESCRIPTOR_HANDLE) {
 }
 
 #[cfg(test)]
+#[path = "raw_cbv_gpu_test.rs"]
+mod raw_cbv_gpu_test;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
