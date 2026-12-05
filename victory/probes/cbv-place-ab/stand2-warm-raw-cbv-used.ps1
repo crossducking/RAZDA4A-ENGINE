@@ -31,6 +31,40 @@ $status = [ordered]@{
 function Save-Status {
     $status | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $run 'result.json') -Encoding UTF8
 }
+function Get-UsedCoverage([string]$Fingerprint) {
+    $early = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($key in Get-Content -LiteralPath (Join-Path $book 'early-pipelines.txt')) {
+        if ($key -cmatch '^[0-9a-f]{32}$') { $null = $early.Add($key) }
+    }
+    $done = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    $donePath = Join-Path $book 'warm-done.txt'
+    if (Test-Path -LiteralPath $donePath) {
+        foreach ($line in Get-Content -LiteralPath $donePath) {
+            $parts = $line -csplit ' ', 2
+            if ($parts.Length -eq 2 -and $parts[0] -ceq $Fingerprint -and $early.Contains($parts[1])) {
+                $null = $done.Add($parts[1])
+            }
+        }
+    }
+    $bad = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    if ($env:VICTORY_WARM_BAD -ne '0') {
+        foreach ($line in Get-Content -LiteralPath (Join-Path $book 'warm-bad.txt')) {
+            $trimmed = $line.TrimStart()
+            if (!$trimmed -or $trimmed.StartsWith('#')) { continue }
+            $parts = $trimmed -csplit '\s+', 3
+            $key = $parts[0]
+            if ($parts.Length -ge 2 -and $parts[1] -cmatch '^fp=([0-9a-fA-F]{16})$') {
+                if ($Matches[1] -cne $Fingerprint) { continue }
+            } elseif ($parts.Length -ge 2 -and $parts[0] -cmatch '^[0-9a-fA-F]{16}$' -and
+                      $parts[1] -cmatch '^[0-9a-fA-F]{32}$') {
+                if ($parts[0] -cne $Fingerprint) { continue }
+                $key = $parts[1]
+            }
+            if ($early.Contains($key)) { $null = $bad.Add($key) }
+        }
+    }
+    return @{ used=$early.Count; done=$done.Count; bad=$bad.Count }
+}
 function Invoke-Warm([string]$Label, [string[]]$Arguments) {
     $stdout = Join-Path $run ($Label + '.stdout.log')
     $stderr = Join-Path $run ($Label + '.stderr.log')
@@ -56,13 +90,17 @@ function Invoke-Warm([string]$Label, [string[]]$Arguments) {
     $refused = [int]$completion.Groups[1].Value
     $crashed = [int]$completion.Groups[2].Value
     $status.steps[$Label].pending = $pending
-    $status.steps[$Label].bad = $bad
+    $coverage = Get-UsedCoverage $reported
+    $status.steps[$Label].bad_global = $bad
+    $status.steps[$Label].used = $coverage.used
+    $status.steps[$Label].used_done = $coverage.done
+    $status.steps[$Label].bad = $coverage.bad
     $status.steps[$Label].made_before = $madeBefore
     $status.steps[$Label].refused = $refused
     $status.steps[$Label].crashed = $crashed
     Save-Status
-    if (!$known -or $bad -or $refused -or $crashed -or
-        ($Label -like '*control*' -and ($pending -or !$madeBefore))) {
+    if (!$known -or !$coverage.used -or $coverage.bad -or $refused -or $crashed -or
+        ($Label -like '*control*' -and ($pending -or $coverage.done -ne $coverage.used))) {
         throw "Warm step $Label did not establish a complete, usable raw cache"
     }
 }
