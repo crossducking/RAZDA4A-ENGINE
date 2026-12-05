@@ -54,7 +54,7 @@ pub(crate) mod t {
     pub(crate) const SUB_LATE_END: usize = 20;
     pub(crate) const SUB_LAND_RECYCLE: usize = 21;
     pub(crate) const SUB_PRESENT: usize = 22;
-    pub(crate) const BEHIND_IDLE_WAIT: usize = 23;
+    pub(crate) const BEHIND_EMPTY_WAIT: usize = 23;
     pub(crate) const BEHIND_THIN_SETTLE: usize = 24;
 
     pub(crate) const DEF_BATCH: usize = 25;
@@ -159,7 +159,9 @@ pub(crate) mod t {
     pub(crate) const TITLE_WAIT_DRAIN: usize = 117;
     pub(crate) const PRESENT_VSYNC: usize = 118;
 
-    pub(crate) const COUNT: usize = 119;
+    pub(crate) const BEHIND_NONEMPTY_WAIT: usize = 119;
+
+    pub(crate) const COUNT: usize = 120;
 }
 
 pub(crate) mod c {
@@ -716,7 +718,7 @@ pub(crate) fn emit_breakdown(presented_total: u64) {
         sub_other,
         ms(t::SUB_PRESENT),
         ms(t::BEHIND_THIN_SETTLE),
-        ms(t::BEHIND_IDLE_WAIT),
+        ms(t::BEHIND_EMPTY_WAIT) + ms(t::BEHIND_NONEMPTY_WAIT),
     );
 
     tracing::info!(
@@ -1078,7 +1080,7 @@ pub(crate) fn emit_breakdown(presented_total: u64) {
         }
     };
     flag("sub", ms(t::SUB_TOTAL), 12.0, 25.0, "ms");
-    flag("idle", ms(t::BEHIND_IDLE_WAIT), 5.0, 15.0, "ms");
+    flag("idle", ms(t::BEHIND_EMPTY_WAIT) + ms(t::BEHIND_NONEMPTY_WAIT), 5.0, 15.0, "ms");
     let present_non_vsync = (ms(t::SUB_PRESENT) - ms(t::PRESENT_VSYNC)).max(0.0);
     flag("pres_non_vsync", present_non_vsync, 1.0, 3.0, "ms");
     flag("ref_f", ms(t::SUB_REFRESH_FRONT), 3.0, 8.0, "ms");
@@ -1522,7 +1524,7 @@ struct FrameCsvState {
 
 static FRAME_CSV: Mutex<Option<FrameCsvState>> = Mutex::new(None);
 
-const FRAME_CSV_HEADER: &str = "frame,t_s,dt_ms,fps,draws,inflight,gpu_work_ms,gpu_cadence_ms,sub_total_ms,sub_calls,sub_lock_ms,own_cs_ms,late_blk_ms,sweep_ms,w_once_ms,w_ask_ms,filt_stale_ms,settle_stale_ms,ref_front_ms,run_def_ms,prel_ms,bflush_ms,snap_ms,cs_tail_ms,decl_ms,card_bef_ms,heaps_wt_ms,mk_wait_ms,exec_ms,late_end_ms,land_ms,pres_ms,thin_settle_ms,behind_idle_ms,cb_send_take_ms,cb_send_cpy_ms,cb_upq_ms,cb_upq_draw_wt_ms,cb_hash_ms,cb_hash_p,cb_hash_mb,cb_cmp_ms,cb_cmp_p,cb_cmp_mb,cb_exec_ms,rf_plan_ms,rf_ask_ms,rf_tex_ms,rf_buf_ms,draw_bind_ms,draw_early_t_ms,draw_tables_ms,draw_listed_ms,draw_cbv_ms,draw_read_ms,tbl_fresh_hit,tbl_fresh_miss,pso_wait_gfx_ms,pso_wait_scr_ms,pso_wait_cs_ms,pso_cold_skip,pso_budget_skip,pso_first_bind,pso_create_ms,pso_live_n,pso_cache_hit,title_wt_pres_ms,title_wt_runs_ms,title_wt_drain_ms,relay_wait_ms,relay_land_ms,relay_fetch_ms,heap_sync_ms,hs_pages,hs_mir,com_cbv,com_srv,com_cp_desc,com_cp_buf,com_barrier,com_dispatch,com_draw,com_exec,os_vq,os_gww,os_vp,os_rmem,d3d_alloc_ms,d3d_alloc_mb,d3d_res_ms,upd_c,upd_zero,upd_mb,views_tls_hit,views_tls_miss,dropped_draws,tex_up_n,tex_up_mb,tex_waiting,tex_due,tex_full_d,lock_views_r_ms,lock_line_ms,lock_carded_ms,lock_total_ms,vram_used_mb,vram_budget_mb,shared_mb,ws_mb,priv_mb,pf_frame,io_rd_kb,io_rd_ops,proc_user_ms,proc_kern_ms,xmem_map_c,xmem_map_pages,xmem_map_ms,ds_reqs,ds_mb,ds_failed,present_vsync_ms,mesh_direct,mesh_x_direct,mesh_x_indirect_dropped,mesh_direct_groups_requested,mesh_exec_indirect,mesh_exec_indirect_dropped,mesh_fallback_recorded,mesh_fallback_groups,mesh_fallback_dropped,batch_uav_new,batch_uav_reuse,batch_uav_returned,batch_uav_list_drop,batch_uav_trimmed,batch_uav_overflow\n";
+const FRAME_CSV_HEADER: &str = "frame,t_s,dt_ms,fps,draws,inflight,gpu_work_ms,gpu_cadence_ms,sub_total_ms,sub_calls,sub_lock_ms,own_cs_ms,late_blk_ms,sweep_ms,w_once_ms,w_ask_ms,filt_stale_ms,settle_stale_ms,ref_front_ms,run_def_ms,prel_ms,bflush_ms,snap_ms,cs_tail_ms,decl_ms,card_bef_ms,heaps_wt_ms,mk_wait_ms,exec_ms,late_end_ms,land_ms,pres_ms,thin_settle_ms,behind_idle_ms,cb_send_take_ms,cb_send_cpy_ms,cb_upq_ms,cb_upq_draw_wt_ms,cb_hash_ms,cb_hash_p,cb_hash_mb,cb_cmp_ms,cb_cmp_p,cb_cmp_mb,cb_exec_ms,rf_plan_ms,rf_ask_ms,rf_tex_ms,rf_buf_ms,draw_bind_ms,draw_early_t_ms,draw_tables_ms,draw_listed_ms,draw_cbv_ms,draw_read_ms,tbl_fresh_hit,tbl_fresh_miss,pso_wait_gfx_ms,pso_wait_scr_ms,pso_wait_cs_ms,pso_cold_skip,pso_budget_skip,pso_first_bind,pso_create_ms,pso_live_n,pso_cache_hit,title_wt_pres_ms,title_wt_runs_ms,title_wt_drain_ms,relay_wait_ms,relay_land_ms,relay_fetch_ms,heap_sync_ms,hs_pages,hs_mir,com_cbv,com_srv,com_cp_desc,com_cp_buf,com_barrier,com_dispatch,com_draw,com_exec,os_vq,os_gww,os_vp,os_rmem,d3d_alloc_ms,d3d_alloc_mb,d3d_res_ms,upd_c,upd_zero,upd_mb,views_tls_hit,views_tls_miss,dropped_draws,tex_up_n,tex_up_mb,tex_waiting,tex_due,tex_full_d,lock_views_r_ms,lock_line_ms,lock_carded_ms,lock_total_ms,vram_used_mb,vram_budget_mb,shared_mb,ws_mb,priv_mb,pf_frame,io_rd_kb,io_rd_ops,proc_user_ms,proc_kern_ms,xmem_map_c,xmem_map_pages,xmem_map_ms,ds_reqs,ds_mb,ds_failed,present_vsync_ms,mesh_direct,mesh_x_direct,mesh_x_indirect_dropped,mesh_direct_groups_requested,mesh_exec_indirect,mesh_exec_indirect_dropped,mesh_fallback_recorded,mesh_fallback_groups,mesh_fallback_dropped,batch_uav_new,batch_uav_reuse,batch_uav_returned,batch_uav_list_drop,batch_uav_trimmed,batch_uav_overflow,behind_empty_wait_ms,behind_empty_wait_n,behind_nonempty_wait_ms,behind_nonempty_wait_n\n";
 
 fn record_frame_csv(fno: u64, dt_ms: f64, draws: u64) {
     if frame_csv_path().is_none() {
@@ -1625,7 +1627,7 @@ fn record_frame_csv(fno: u64, dt_ms: f64, draws: u64) {
         tm(t::SUB_LAND_RECYCLE),
         tm(t::SUB_PRESENT),
         tm(t::BEHIND_THIN_SETTLE),
-        tm(t::BEHIND_IDLE_WAIT),
+        tm(t::BEHIND_EMPTY_WAIT) + tm(t::BEHIND_NONEMPTY_WAIT),
         tm(t::CB_SEND_TAKE),
         tm(t::CB_SEND_COPY_ALL),
         tm(t::CB_UPQ_SEND),
@@ -1717,7 +1719,7 @@ fn record_frame_csv(fno: u64, dt_ms: f64, draws: u64) {
     );
     let _ = writeln!(
         st.buf,
-        ",{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
+        ",{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{:.3},{},{:.3},{}",
         hc(c::MESH_DIRECT),
         hc(c::MESH_X_DIRECT),
         hc(c::MESH_X_INDIRECT_DROPPED),
@@ -1733,6 +1735,10 @@ fn record_frame_csv(fno: u64, dt_ms: f64, draws: u64) {
         hc(c::BATCH_UAV_LIST_DROP),
         hc(c::BATCH_UAV_TRIMMED),
         hc(c::BATCH_UAV_OVERFLOW),
+        tm(t::BEHIND_EMPTY_WAIT),
+        tc(t::BEHIND_EMPTY_WAIT),
+        tm(t::BEHIND_NONEMPTY_WAIT),
+        tc(t::BEHIND_NONEMPTY_WAIT),
     );
 
     st.prev_timer_us = cur_t;

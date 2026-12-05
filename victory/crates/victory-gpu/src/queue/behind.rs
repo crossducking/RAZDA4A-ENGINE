@@ -323,8 +323,14 @@ impl<W: Work> Lane<W> {
                         self.sleeping.store(false, std::sync::atomic::Ordering::SeqCst);
                         break;
                     }
-                    let _p2_idle = crate::phase2_prof::span_direct(crate::phase2_prof::t::BEHIND_IDLE_WAIT);
-                    if state.items.is_empty() {
+                    let empty = state.items.is_empty();
+                    let wait_slot = if empty {
+                        crate::phase2_prof::t::BEHIND_EMPTY_WAIT
+                    } else {
+                        crate::phase2_prof::t::BEHIND_NONEMPTY_WAIT
+                    };
+                    let _p2_idle = crate::phase2_prof::span_direct(wait_slot);
+                    if empty {
                         state = self.work.wait(state).unwrap_or_else(|e| e.into_inner());
                         self.sleeping.store(false, std::sync::atomic::Ordering::SeqCst);
                     } else {
