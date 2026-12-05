@@ -71,7 +71,8 @@ function Invoke-Warm([string]$Label, [string[]]$Arguments) {
     $status.status = $Label
     Save-Status
     $job = Start-Process -FilePath $bin -ArgumentList $Arguments -WorkingDirectory $run `
-        -PassThru -Wait -WindowStyle Hidden -RedirectStandardOutput $stdout -RedirectStandardError $stderr
+        -PassThru -WindowStyle Hidden -RedirectStandardOutput $stdout -RedirectStandardError $stderr
+    $job.WaitForExit()
     $summary = @(Select-String -LiteralPath $stdout -Pattern 'pipelines known|have no host pipeline' |
         ForEach-Object Line)
     $status.steps[$Label] = [ordered]@{ exit_code=$job.ExitCode; summary=$summary }
