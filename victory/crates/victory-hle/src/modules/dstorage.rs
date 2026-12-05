@@ -558,6 +558,9 @@ struct Lanes {
     /// Bytes of staging held by running requests, and the limit.
     staged: u64,
     staging: u64,
+    /// Highest concurrent staging charge in this reporting interval, if enabled.
+    #[cfg(feature = "diagnostics")]
+    peak_staged: Option<u64>,
     /// A start waited for staging space since the last finish.
     starved: bool,
     /// Weighted round robin: each class's virtual time (bytes × cost), and
@@ -623,6 +626,10 @@ fn scheduler() -> Option<&'static Scheduler> {
                     next_seq: 0,
                     staged: 0,
                     staging: STAGING.max(staging_floor()),
+                    #[cfg(feature = "diagnostics")]
+                    peak_staged: std::env::var_os("VICTORY_DSTORAGE_STAGING_STATS")
+                        .is_some_and(|value| value == "1")
+                        .then_some(0),
                     starved: false,
                     clock: [0; 3],
                     now: 0,
@@ -830,12 +837,28 @@ impl Lanes {
         if elapsed.as_secs() >= 5 {
             let waiting: usize = self.lanes.values().map(|l| l.reads.len()).sum();
             let reading = READING.swap(0, Ordering::Relaxed) as f64 / 1e9;
+            let staging_waits = std::mem::take(&mut self.refused);
+            #[cfg(feature = "diagnostics")]
+            if let Some(peak_staged) = &mut self.peak_staged {
+                tracing::info!(
+                    target: "dstorage_staging",
+                    limit_bytes = self.staging,
+                    charged_live_bytes = self.staged,
+                    charged_peak_bytes = *peak_staged,
+                    staging_waits,
+                    requests = *requests,
+                    waiting,
+                    "dstorage staging: last {:.1} s",
+                    elapsed.as_secs_f64()
+                );
+                *peak_staged = self.staged;
+            }
             tracing::debug!(
                 requests = *requests,
                 mb_per_s = format_args!("{:.1}", *bytes as f64 / elapsed.as_secs_f64() / 1e6),
                 busy_workers = format_args!("{:.2}", busy.as_secs_f64() / elapsed.as_secs_f64()),
                 reading_workers = format_args!("{:.2}", reading / elapsed.as_secs_f64()),
-                staging_waits = std::mem::take(&mut self.refused),
+                staging_waits,
                 bcpack_mb = self.bcpack.0 / 1_000_000,
                 bcpack_workers = format_args!("{:.2}", self.bcpack.1.as_secs_f64() / elapsed.as_secs_f64()),
                 waiting,
@@ -869,6 +892,10 @@ impl Lanes {
         lane.reads.pop_front();
         lane.running.insert(seq);
         self.staged += staging;
+        #[cfg(feature = "diagnostics")]
+        if let Some(peak_staged) = &mut self.peak_staged {
+            *peak_staged = (*peak_staged).max(self.staged);
+        }
         let size = u64::from(request.destination_size.max(request.source_size)).max(1);
         self.now = self.clock[class];
         self.clock[class] += size * COST[class];
@@ -2331,6 +2358,8 @@ mod tests {
             next_seq: 0,
             staged: 0,
             staging,
+            #[cfg(feature = "diagnostics")]
+            peak_staged: Some(0),
             starved: false,
             clock: [0; 3],
             now: 0,
@@ -2384,7 +2413,13 @@ mod tests {
         l.submit(0, false);
         let first = l.start().unwrap();
         assert!(l.start().is_none(), "60 + 60 > 100");
+        assert_eq!(l.refused, 1);
+        #[cfg(feature = "diagnostics")]
+        assert_eq!(l.peak_staged, Some(60));
         l.finish(&first, Ok(()));
+        assert_eq!(l.staged, 0);
+        #[cfg(feature = "diagnostics")]
+        assert_eq!(l.peak_staged, Some(60));
         let second = l.start().unwrap();
         let raw = l.start().unwrap();
         assert_eq!((second.staging, raw.staging), (60, 0));
@@ -2394,6 +2429,9 @@ mod tests {
         assert!(l.start().is_none());
         l.finish(&second, Ok(()));
         assert!(l.start().is_some());
+        assert_eq!(l.refused, 2);
+        #[cfg(feature = "diagnostics")]
+        assert_eq!(l.peak_staged, Some(500));
     }
 
     fn push_request(lanes: &mut Lanes, r: Request) {
