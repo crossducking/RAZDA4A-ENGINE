@@ -6416,6 +6416,110 @@ fn by_address_with_limit(host: &Host, start: u64, len: u64, most: u64) -> Option
 /// Copies of title memory outside buffers, by (start, length).
 static LOOSE: std::sync::RwLock<BTreeMap<(u64, u64), Arc<Shadow>>> = std::sync::RwLock::new(BTreeMap::new());
 
+#[cfg(feature = "diagnostics")]
+static LOOSE_RACED: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+
+#[cfg(feature = "diagnostics")]
+fn trace_loose_memory() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_WINDOW_MEMORY_TRACE").is_some_and(|v| v == "1"))
+}
+
+#[cfg(feature = "diagnostics")]
+#[derive(Debug, Default, PartialEq, Eq)]
+struct WindowMemory {
+    windows: usize,
+    span_bytes: u64,
+    asked_envelope_bytes: u64,
+    unsized_windows: usize,
+    unsized_span_bytes: u64,
+    write_declared_windows: usize,
+}
+
+#[cfg(feature = "diagnostics")]
+impl WindowMemory {
+    fn note(&mut self, len: u64, asked: [u64; 2], without_length: bool, write_declared: bool) {
+        self.windows += 1;
+        self.span_bytes += len;
+        self.asked_envelope_bytes += asked[1].saturating_sub(asked[0]).min(len);
+        self.unsized_windows += usize::from(without_length);
+        self.unsized_span_bytes += if without_length { len } else { 0 };
+        self.write_declared_windows += usize::from(write_declared);
+    }
+}
+
+/// A sample of table-owned loose shadows, not an allocation or residency
+/// report. The asked envelope includes gaps between the lowest and highest ask.
+#[cfg(feature = "diagnostics")]
+pub(crate) fn log_loose_memory(frame: u64) {
+    if !trace_loose_memory() {
+        return;
+    }
+    let Ok(map) = LOOSE.try_read() else {
+        tracing::info!(frame, "loose window memory sample skipped: table busy");
+        return;
+    };
+    let mut in_place = WindowMemory::default();
+    let mut bar = WindowMemory::default();
+    let mut direct = WindowMemory::default();
+    let mut two_sides = WindowMemory::default();
+    let mut shared = WindowMemory::default();
+    for shadow in map.values() {
+        let group = if shadow.in_place() {
+            &mut in_place
+        } else if shadow.mapped {
+            &mut bar
+        } else if shadow.card_direct() {
+            &mut direct
+        } else if shadow.carded() {
+            &mut two_sides
+        } else {
+            &mut shared
+        };
+        group.note(
+            shadow.len,
+            shadow.asked.each_ref().map(|at| at.load(Ordering::Relaxed)),
+            shadow.unsized_asks.load(Ordering::Relaxed) != 0,
+            shadow.written.load(Ordering::Relaxed),
+        );
+    }
+    let covered_guest_bytes = cover(map.keys().copied());
+    drop(map);
+    tracing::info!(
+        frame,
+        grid_kib = window() >> 10,
+        covered_guest_bytes,
+        ?in_place,
+        ?bar,
+        ?direct,
+        ?two_sides,
+        ?shared,
+        discarded_same_key_candidates = LOOSE_RACED[0].load(Ordering::Relaxed),
+        discarded_same_key_span_bytes = LOOSE_RACED[1].load(Ordering::Relaxed),
+        "loose window memory"
+    );
+}
+
+#[cfg(all(test, feature = "diagnostics"))]
+#[test]
+fn loose_window_memory_counts_span_separately_from_sized_and_unsized_envelopes() {
+    let mut usage = WindowMemory::default();
+    usage.note(4096, [128, 384], false, false);
+    usage.note(4096, [8192, 8192 + 4096], true, true);
+    usage.note(4096, [u64::MAX, 0], false, false);
+    assert_eq!(
+        usage,
+        WindowMemory {
+            windows: 3,
+            span_bytes: 12288,
+            asked_envelope_bytes: 4352,
+            unsized_windows: 1,
+            unsized_span_bytes: 4096,
+            write_declared_windows: 1,
+        }
+    );
+}
+
 fn loose(address: u64, end: u64, unsized_ask: bool, any: bool) -> Option<Arc<Shadow>> {
     let (cell, _) = window_of(address, end, WINDOW);
     let named = window_of(address, end, if unsized_ask { WINDOW } else { window() });
@@ -6482,6 +6586,11 @@ fn loose(address: u64, end: u64, unsized_ask: bool, any: bool) -> Option<Arc<Sha
     let finish = |shadow: Arc<Shadow>| -> Option<Arc<Shadow>> {
         let mut map = LOOSE.write().unwrap_or_else(|e| e.into_inner());
         if let Some(theirs) = map.get(&(start, len)) {
+            #[cfg(feature = "diagnostics")]
+            if trace_loose_memory() {
+                LOOSE_RACED[0].fetch_add(1, Ordering::Relaxed);
+                LOOSE_RACED[1].fetch_add(len, Ordering::Relaxed);
+            }
             note(theirs);
             return Some(theirs.clone());
         }

@@ -903,8 +903,9 @@ fn sweep() {
         let [copies, card_buffers, card_before, card_windows, mapped_windows, bvh_card, bvh_shared] =
             crate::shadow::memory_breakdown();
         let (private_mb, free_mb) = private_and_free_mb();
+        let frame = crate::frame::current();
         tracing::info!(
-            frame = crate::frame::current(),
+            frame,
             vram_mb = v_used >> 20,
             vram_budget_mb = v_budget >> 20,
             shared_mb = s_used >> 20,
@@ -929,6 +930,8 @@ fn sweep() {
             free_mb,
             "gpu memory heartbeat"
         );
+        #[cfg(feature = "diagnostics")]
+        crate::shadow::log_loose_memory(frame);
     }
     let incremental = sweep_async() && !host_pressure;
     crate::pool::room(mem, host_pressure);
