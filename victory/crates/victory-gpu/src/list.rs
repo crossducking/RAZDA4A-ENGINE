@@ -212,6 +212,13 @@ impl Detached {
     }
 }
 
+#[cfg(windows)]
+pub(crate) fn release_completed_batches(lists: &mut [Detached], ran: &[usize]) {
+    for &i in ran {
+        lists[i].host.release_completed_batches();
+    }
+}
+
 /// A host list that has run and waits to be used again, and the bytes of
 /// upload memory it keeps.
 #[cfg(windows)]
@@ -367,7 +374,8 @@ pub(crate) fn trim_idle(keep: usize) {
 /// what they held is let go, as before, and the host lists are reset and
 /// kept for [`fresh_list`].
 #[cfg(windows)]
-pub(crate) fn recycle(lists: Vec<Detached>, ran: &[usize]) {
+pub(crate) fn recycle(mut lists: Vec<Detached>, ran: &[usize]) {
+    release_completed_batches(&mut lists, ran);
     if !pools() {
         return;
     }

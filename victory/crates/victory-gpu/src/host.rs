@@ -1932,6 +1932,33 @@ mod tests {
     use super::*;
 
     #[test]
+    fn host_list_batches_retire_after_last_execution() {
+        let Some(gpu) = host() else { return };
+        let record = |list: &HostList| {
+            let (buffer, offset, before) = list.batch_place().unwrap();
+            assert_eq!(offset, 0);
+            assert_eq!(before, D3D12_RESOURCE_STATE_COMMON);
+            // SAFETY: the list is open and owns the buffer until completion.
+            unsafe { list.list.ResourceBarrier(&[transition(&buffer, before, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT)]) };
+            list.close();
+            buffer
+        };
+        let mut first = gpu.new_list().unwrap();
+        let second = gpu.new_list().unwrap();
+        let a = record(&first);
+        let b = record(&second);
+        assert_ne!(a.as_raw(), b.as_raw());
+        assert_eq!(first.batch_args.get_mut().unwrap().buffers.len(), 1);
+        gpu.execute(&[&first, &second, &first]);
+        first.release_completed_batches();
+        first.release_completed_batches(); // repeated index in the submission
+        assert!(first.batch_args.get_mut().unwrap().buffers.is_empty());
+        drop(first);
+        assert_eq!(gpu.log_messages(), None);
+        eprintln!("checked two distinct batch buffers and retirement after replay on the host GPU");
+    }
+
+    #[test]
     fn warp_adapter_accepts_only_software() {
         // This probes DXGI without creating a D3D12 device or running a title.
         // SAFETY: plain DXGI adapter queries.
@@ -1967,6 +1994,17 @@ const BATCHES: u32 = 32;
 struct BatchArgs {
     buffers: Vec<ID3D12Resource>,
     used: u32,
+}
+
+impl BatchArgs {
+    fn recycle(&mut self, intact: bool) {
+        let buffers = std::mem::take(&mut self.buffers);
+        if std::mem::take(&mut self.used) == 0 && intact {
+            give_batch_buffers(buffers);
+        } else {
+            crate::phase2_prof::add_direct(crate::phase2_prof::c::BATCH_UAV_LIST_DROP, buffers.len() as u64);
+        }
+    }
 }
 
 impl Drop for BatchArgs {
@@ -6392,6 +6430,7 @@ impl Host {
                     if let Some(own) = flight.own {
                         own.landed();
                     }
+                    crate::list::release_completed_batches(&mut flight.lists, &flight.order);
                     for detached in &mut flight.lists {
                         detached.release_tables();
                     }
@@ -6945,6 +6984,7 @@ impl Host {
                         if let Some(card) = flight.card {
                             self.card_done(card);
                         }
+                        crate::list::release_completed_batches(&mut flight.lists, &flight.order);
                         for detached in &mut flight.lists {
                             detached.release_tables();
                         }
@@ -7484,11 +7524,15 @@ impl Host {
                         working(false);
                         #[cfg(feature = "diagnostics")]
                         let _card = crate::timeline::card_wait(Some(*submitted));
-                        WaitForSingleObject(self.event, INFINITE);
+                        let wait = WaitForSingleObject(self.event, INFINITE);
                         stood(started);
                         working(true);
+                        let completed = self.fence.GetCompletedValue();
+                        if wait.0 != 0 || completed == u64::MAX || completed < *submitted {
+                            fail(format_args!("host submission fence {submitted} did not complete (wait={wait:?}, completed={completed})"));
+                        }
                     }
-                    Err(e) => tracing::warn!(error = %e, "host submission not waited for"),
+                    Err(e) => fail(format_args!("could not wait for host submission fence {submitted} ({e})")),
                 }
             }
             // With timing on each group is one of `runs` (and the compare
@@ -8082,6 +8126,14 @@ impl HostList {
         self.resets.load(Ordering::Relaxed) >= max_resets
     }
 
+    /// The detached recording can no longer be replayed and its fence has
+    /// passed. Its final barriers have executed even if the allocator retires.
+    pub(crate) fn release_completed_batches(&mut self) {
+        debug_assert!(self.closed.load(Ordering::Relaxed));
+        self.batch_args.get_mut().unwrap_or_else(|e| e.into_inner())
+            .recycle(!self.oom_retired.load(Ordering::Relaxed));
+    }
+
     /// Only after the list's last submission finished (every one is waited
     /// for).
     pub(crate) fn reset(&self) {
@@ -8118,15 +8170,8 @@ impl HostList {
                 give_chunks(std::mem::take(&mut scratch.chunks));
             }
         }
-        {
-            let mut args = self.batch_args.lock().unwrap_or_else(|e| e.into_inner());
-            let left = std::mem::take(&mut args.used);
-            let buffers = std::mem::take(&mut args.buffers);
-            drop(args);
-            if left == 0 {
-                give_batch_buffers(buffers);
-            }
-        }
+        self.batch_args.lock().unwrap_or_else(|e| e.into_inner())
+            .recycle(!self.oom_retired.load(Ordering::Relaxed));
         // SAFETY: the list is not executing.
         let reset = unsafe {
             self.allocator
@@ -9154,7 +9199,7 @@ impl HostList {
     }
 
     /// Where the next batch of clamped records goes: a device-local buffer
-    /// the list keeps from recording to recording, the batch's place in it
+    /// held for this recording, the batch's place in it
     /// and the state the buffer is in. Every batch of a recording has a place
     /// of its own: the executions before it may still read theirs.
     pub(crate) fn batch_place(&self) -> Option<(ID3D12Resource, u32, D3D12_RESOURCE_STATES)> {

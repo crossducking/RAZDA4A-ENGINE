@@ -3294,7 +3294,7 @@ void main(uint3 group : SV_GroupID, uint3 thread : SV_DispatchThreadID) {
             unsafe { std::ptr::write_bytes(hits_ptr, 0, 256) };
             let mut expected = 0;
             // More batches than one scratch buffer holds.
-            for k in 0..12u32 {
+            for k in 0..33u32 {
                 let (mut table, scratch) =
                     open_batch(&list, (1, &sources[0]), &[(1, sources[0].clone()), (2, sources[1].clone())]).unwrap();
                 // SAFETY: an open list; the worker's root signature and
