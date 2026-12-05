@@ -281,7 +281,14 @@ pub(crate) mod c {
     pub(crate) const MESH_FALLBACK_GROUPS: usize = 103;
     pub(crate) const MESH_FALLBACK_DROPPED: usize = 104;
 
-    pub(crate) const COUNT: usize = 105;
+    pub(crate) const BATCH_UAV_NEW: usize = 105;
+    pub(crate) const BATCH_UAV_REUSE: usize = 106;
+    pub(crate) const BATCH_UAV_RETURNED: usize = 107;
+    pub(crate) const BATCH_UAV_LIST_DROP: usize = 108;
+    pub(crate) const BATCH_UAV_TRIMMED: usize = 109;
+    pub(crate) const BATCH_UAV_OVERFLOW: usize = 110;
+
+    pub(crate) const COUNT: usize = 111;
 }
 
 pub(crate) mod lock {
@@ -471,8 +478,13 @@ impl Drop for DirectSpan {
 
 #[inline(always)]
 pub(crate) fn inc_direct(counter: usize) {
-    if on() {
-        HIT_COUNTERS[counter].fetch_add(1, Relaxed);
+    add_direct(counter, 1);
+}
+
+#[inline(always)]
+pub(crate) fn add_direct(counter: usize, delta: u64) {
+    if delta != 0 && on() {
+        HIT_COUNTERS[counter].fetch_add(delta, Relaxed);
     }
 }
 
@@ -1510,7 +1522,7 @@ struct FrameCsvState {
 
 static FRAME_CSV: Mutex<Option<FrameCsvState>> = Mutex::new(None);
 
-const FRAME_CSV_HEADER: &str = "frame,t_s,dt_ms,fps,draws,inflight,gpu_work_ms,gpu_cadence_ms,sub_total_ms,sub_calls,sub_lock_ms,own_cs_ms,late_blk_ms,sweep_ms,w_once_ms,w_ask_ms,filt_stale_ms,settle_stale_ms,ref_front_ms,run_def_ms,prel_ms,bflush_ms,snap_ms,cs_tail_ms,decl_ms,card_bef_ms,heaps_wt_ms,mk_wait_ms,exec_ms,late_end_ms,land_ms,pres_ms,thin_settle_ms,behind_idle_ms,cb_send_take_ms,cb_send_cpy_ms,cb_upq_ms,cb_upq_draw_wt_ms,cb_hash_ms,cb_hash_p,cb_hash_mb,cb_cmp_ms,cb_cmp_p,cb_cmp_mb,cb_exec_ms,rf_plan_ms,rf_ask_ms,rf_tex_ms,rf_buf_ms,draw_bind_ms,draw_early_t_ms,draw_tables_ms,draw_listed_ms,draw_cbv_ms,draw_read_ms,tbl_fresh_hit,tbl_fresh_miss,pso_wait_gfx_ms,pso_wait_scr_ms,pso_wait_cs_ms,pso_cold_skip,pso_budget_skip,pso_first_bind,pso_create_ms,pso_live_n,pso_cache_hit,title_wt_pres_ms,title_wt_runs_ms,title_wt_drain_ms,relay_wait_ms,relay_land_ms,relay_fetch_ms,heap_sync_ms,hs_pages,hs_mir,com_cbv,com_srv,com_cp_desc,com_cp_buf,com_barrier,com_dispatch,com_draw,com_exec,os_vq,os_gww,os_vp,os_rmem,d3d_alloc_ms,d3d_alloc_mb,d3d_res_ms,upd_c,upd_zero,upd_mb,views_tls_hit,views_tls_miss,dropped_draws,tex_up_n,tex_up_mb,tex_waiting,tex_due,tex_full_d,lock_views_r_ms,lock_line_ms,lock_carded_ms,lock_total_ms,vram_used_mb,vram_budget_mb,shared_mb,ws_mb,priv_mb,pf_frame,io_rd_kb,io_rd_ops,proc_user_ms,proc_kern_ms,xmem_map_c,xmem_map_pages,xmem_map_ms,ds_reqs,ds_mb,ds_failed,present_vsync_ms,mesh_direct,mesh_x_direct,mesh_x_indirect_dropped,mesh_direct_groups_requested,mesh_exec_indirect,mesh_exec_indirect_dropped,mesh_fallback_recorded,mesh_fallback_groups,mesh_fallback_dropped\n";
+const FRAME_CSV_HEADER: &str = "frame,t_s,dt_ms,fps,draws,inflight,gpu_work_ms,gpu_cadence_ms,sub_total_ms,sub_calls,sub_lock_ms,own_cs_ms,late_blk_ms,sweep_ms,w_once_ms,w_ask_ms,filt_stale_ms,settle_stale_ms,ref_front_ms,run_def_ms,prel_ms,bflush_ms,snap_ms,cs_tail_ms,decl_ms,card_bef_ms,heaps_wt_ms,mk_wait_ms,exec_ms,late_end_ms,land_ms,pres_ms,thin_settle_ms,behind_idle_ms,cb_send_take_ms,cb_send_cpy_ms,cb_upq_ms,cb_upq_draw_wt_ms,cb_hash_ms,cb_hash_p,cb_hash_mb,cb_cmp_ms,cb_cmp_p,cb_cmp_mb,cb_exec_ms,rf_plan_ms,rf_ask_ms,rf_tex_ms,rf_buf_ms,draw_bind_ms,draw_early_t_ms,draw_tables_ms,draw_listed_ms,draw_cbv_ms,draw_read_ms,tbl_fresh_hit,tbl_fresh_miss,pso_wait_gfx_ms,pso_wait_scr_ms,pso_wait_cs_ms,pso_cold_skip,pso_budget_skip,pso_first_bind,pso_create_ms,pso_live_n,pso_cache_hit,title_wt_pres_ms,title_wt_runs_ms,title_wt_drain_ms,relay_wait_ms,relay_land_ms,relay_fetch_ms,heap_sync_ms,hs_pages,hs_mir,com_cbv,com_srv,com_cp_desc,com_cp_buf,com_barrier,com_dispatch,com_draw,com_exec,os_vq,os_gww,os_vp,os_rmem,d3d_alloc_ms,d3d_alloc_mb,d3d_res_ms,upd_c,upd_zero,upd_mb,views_tls_hit,views_tls_miss,dropped_draws,tex_up_n,tex_up_mb,tex_waiting,tex_due,tex_full_d,lock_views_r_ms,lock_line_ms,lock_carded_ms,lock_total_ms,vram_used_mb,vram_budget_mb,shared_mb,ws_mb,priv_mb,pf_frame,io_rd_kb,io_rd_ops,proc_user_ms,proc_kern_ms,xmem_map_c,xmem_map_pages,xmem_map_ms,ds_reqs,ds_mb,ds_failed,present_vsync_ms,mesh_direct,mesh_x_direct,mesh_x_indirect_dropped,mesh_direct_groups_requested,mesh_exec_indirect,mesh_exec_indirect_dropped,mesh_fallback_recorded,mesh_fallback_groups,mesh_fallback_dropped,batch_uav_new,batch_uav_reuse,batch_uav_returned,batch_uav_list_drop,batch_uav_trimmed,batch_uav_overflow\n";
 
 fn record_frame_csv(fno: u64, dt_ms: f64, draws: u64) {
     if frame_csv_path().is_none() {
@@ -1705,7 +1717,7 @@ fn record_frame_csv(fno: u64, dt_ms: f64, draws: u64) {
     );
     let _ = writeln!(
         st.buf,
-        ",{},{},{},{},{},{},{},{},{}",
+        ",{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
         hc(c::MESH_DIRECT),
         hc(c::MESH_X_DIRECT),
         hc(c::MESH_X_INDIRECT_DROPPED),
@@ -1715,6 +1727,12 @@ fn record_frame_csv(fno: u64, dt_ms: f64, draws: u64) {
         hc(c::MESH_FALLBACK_RECORDED),
         hc(c::MESH_FALLBACK_GROUPS),
         hc(c::MESH_FALLBACK_DROPPED),
+        hc(c::BATCH_UAV_NEW),
+        hc(c::BATCH_UAV_REUSE),
+        hc(c::BATCH_UAV_RETURNED),
+        hc(c::BATCH_UAV_LIST_DROP),
+        hc(c::BATCH_UAV_TRIMMED),
+        hc(c::BATCH_UAV_OVERFLOW),
     );
 
     st.prev_timer_us = cur_t;

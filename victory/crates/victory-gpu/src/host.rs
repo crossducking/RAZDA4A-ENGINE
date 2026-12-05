@@ -1961,6 +1961,20 @@ mod tests {
 /// ([`HostList::batch_place`]).
 const BATCHES: u32 = 32;
 
+/// The indirect scratch owned by a single recording. A nonempty vector at
+/// destruction identifies resources that never made it back to the spare pool.
+#[derive(Default)]
+struct BatchArgs {
+    buffers: Vec<ID3D12Resource>,
+    used: u32,
+}
+
+impl Drop for BatchArgs {
+    fn drop(&mut self) {
+        crate::phase2_prof::add_direct(crate::phase2_prof::c::BATCH_UAV_LIST_DROP, self.buffers.len() as u64);
+    }
+}
+
 /// Pooled indirect-batch UAV buffer in `D3D12_RESOURCE_STATE_COMMON`, shared
 /// across all `HostList`s so idle lists never retain duplicate VRAM buffers.
 struct BatchBuf(ID3D12Resource);
@@ -1974,9 +1988,11 @@ const SPARE_BATCH_MAX: usize = 256;
 
 fn take_batch_buffer(size: u64) -> Option<ID3D12Resource> {
     if let Some(BatchBuf(buf)) = SPARE_BATCH.lock().unwrap_or_else(|e| e.into_inner()).pop() {
+        crate::phase2_prof::inc_direct(crate::phase2_prof::c::BATCH_UAV_REUSE);
         return Some(buf);
     }
     let made = host()?.uav_buffer(size)?;
+    crate::phase2_prof::inc_direct(crate::phase2_prof::c::BATCH_UAV_NEW);
     name(&made, || format!("indirect batches {size:#x}"));
     Some(made)
 }
@@ -1986,6 +2002,7 @@ fn give_batch_buffers(buffers: Vec<ID3D12Resource>) {
         return;
     }
     let limit = if keep_freed() { SPARE_BATCH_MAX } else { 128 };
+    let total = buffers.len();
     let mut overflow = Vec::new();
     {
         let mut spare = SPARE_BATCH.lock().unwrap_or_else(|e| e.into_inner());
@@ -1997,6 +2014,8 @@ fn give_batch_buffers(buffers: Vec<ID3D12Resource>) {
             }
         }
     }
+    crate::phase2_prof::add_direct(crate::phase2_prof::c::BATCH_UAV_RETURNED, (total - overflow.len()) as u64);
+    crate::phase2_prof::add_direct(crate::phase2_prof::c::BATCH_UAV_OVERFLOW, overflow.len() as u64);
     drop(overflow);
 }
 
@@ -2005,6 +2024,7 @@ fn trim_batch_buffers() {
         let mut spare = SPARE_BATCH.lock().unwrap_or_else(|e| e.into_inner());
         std::mem::take(&mut *spare)
     };
+    crate::phase2_prof::add_direct(crate::phase2_prof::c::BATCH_UAV_TRIMMED, gone.len() as u64);
     drop(gone);
 }
 
@@ -2049,7 +2069,7 @@ pub(crate) struct HostList {
     indirect_args: Mutex<Option<(ID3D12Resource, u64)>>,
     /// Scratch buffers of the batched clamps (`crate::indirect::batch`), and
     /// how many batches of this recording have a place in them.
-    batch_args: Mutex<(Vec<ID3D12Resource>, u32)>,
+    batch_args: Mutex<BatchArgs>,
     /// Refreshes of host copies that a thread of ours is still finding, and
     /// where among the list's steps they belong ([`aside`]).
     coming: Mutex<Option<(usize, std::sync::Arc<aside::Coming>)>>,
@@ -8100,8 +8120,8 @@ impl HostList {
         }
         {
             let mut args = self.batch_args.lock().unwrap_or_else(|e| e.into_inner());
-            let left = std::mem::take(&mut args.1);
-            let buffers = std::mem::take(&mut args.0);
+            let left = std::mem::take(&mut args.used);
+            let buffers = std::mem::take(&mut args.buffers);
             drop(args);
             if left == 0 {
                 give_batch_buffers(buffers);
@@ -9140,25 +9160,25 @@ impl HostList {
     pub(crate) fn batch_place(&self) -> Option<(ID3D12Resource, u32, D3D12_RESOURCE_STATES)> {
         use crate::indirect::batch::{JOBS, SLOT};
         let mut args = self.batch_args.lock().unwrap_or_else(|e| e.into_inner());
-        let (buffer, i) = ((args.1 / BATCHES) as usize, args.1 % BATCHES);
-        if buffer == args.0.len() {
+        let (buffer, i) = ((args.used / BATCHES) as usize, args.used % BATCHES);
+        if buffer == args.buffers.len() {
             let size = u64::from(BATCHES * JOBS * SLOT);
             let made = take_batch_buffer(size)?;
-            args.0.push(made);
+            args.buffers.push(made);
         }
-        args.1 += 1;
+        args.used += 1;
         // (Its first batch finds it as the recording before left it:
         // `batches_common`.)
         let state = if i == 0 { D3D12_RESOURCE_STATE_COMMON } else { D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT };
-        Some((args.0[buffer].clone(), i * JOBS * SLOT, state))
+        Some((args.buffers[buffer].clone(), i * JOBS * SLOT, state))
     }
 
     /// Before the list closes: the scratch buffers of the batched clamps go
     /// back to the common state, where the next recording expects them.
     fn batches_common(&self) {
         let mut args = self.batch_args.lock().unwrap_or_else(|e| e.into_inner());
-        let used = std::mem::take(&mut args.1).div_ceil(BATCHES) as usize;
-        let barriers: Vec<D3D12_RESOURCE_BARRIER> = args.0[..used]
+        let used = std::mem::take(&mut args.used).div_ceil(BATCHES) as usize;
+        let barriers: Vec<D3D12_RESOURCE_BARRIER> = args.buffers[..used]
             .iter()
             .map(|b| transition(b, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT, D3D12_RESOURCE_STATE_COMMON))
             .collect();
