@@ -72,7 +72,8 @@ impl RouteGate {
         presented: bool,
     ) -> std::io::Result<()> {
         use crate::draw::{
-            HEAP_TEXTURE_BYTES, HEAP_TEXTURES, HEAP_TEXTURES_FULL, HEAP_TEXTURES_QUEUE, dropped_now,
+            HEAP_TEXTURE_BYTES, HEAP_TEXTURES, HEAP_TEXTURES_FULL, HEAP_TEXTURES_QUEUE,
+            dropped_total,
         };
 
         self.frame += 1;
@@ -85,7 +86,7 @@ impl RouteGate {
             self.frame,
             elapsed.as_secs_f64(),
             u8::from(presented),
-            dropped_now(),
+            dropped_total(),
             HEAP_TEXTURES.load(Relaxed),
             HEAP_TEXTURE_BYTES.load(Relaxed),
             HEAP_TEXTURES_QUEUE[1].load(Relaxed),
