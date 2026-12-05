@@ -1298,6 +1298,20 @@ impl Host {
 /// Bounded, opt-in snapshots. The additional plans are observational and
 /// never choose or execute GPU work.
 #[cfg(feature = "diagnostics")]
+pub(crate) fn trace_armed() -> bool {
+    static PATH: OnceLock<Option<std::ffi::OsString>> = OnceLock::new();
+    static STATE: Mutex<(bool, Option<std::time::Instant>)> = Mutex::new((false, None));
+    let Some(path) = PATH.get_or_init(|| std::env::var_os("VICTORY_FILL_DEP_GATE").filter(|p| !p.is_empty())) else { return true };
+    let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
+    if state.0 { return true; }
+    if state.1.is_none_or(|t| t.elapsed() >= std::time::Duration::from_millis(500)) {
+        state.1 = Some(std::time::Instant::now());
+        state.0 = std::path::Path::new(path).is_file();
+    }
+    state.0
+}
+
+#[cfg(feature = "diagnostics")]
 fn trace_small_refusal(written: &[(usize, usize)], runs: &[&HostList], why: &str) {
     static ENABLED: OnceLock<bool> = OnceLock::new();
     static MIN_FRAME: OnceLock<u64> = OnceLock::new();
@@ -1305,6 +1319,7 @@ fn trace_small_refusal(written: &[(usize, usize)], runs: &[&HostList], why: &str
     if !*ENABLED.get_or_init(|| std::env::var_os("VICTORY_FILL_DEP_TRACE").is_some_and(|v| v == "1")) {
         return;
     }
+    if !trace_armed() { return; }
     let min_frame = *MIN_FRAME.get_or_init(|| std::env::var("VICTORY_FILL_DEP_MIN_FRAME").ok().and_then(|v| v.parse().ok()).unwrap_or(0));
     if crate::frame::current() < min_frame { return; }
     let (does, steps, targets) = does_of(written, runs);
@@ -1393,6 +1408,7 @@ fn trace_planned_ops(ops: &[Op]) {
     static MIN_FRAME: OnceLock<u64> = OnceLock::new();
     static CAPTURE: Mutex<(u32, Option<std::time::Instant>)> = Mutex::new((0, None));
     if !*ENABLED.get_or_init(|| std::env::var_os("VICTORY_FILL_DEP_TRACE").is_some_and(|v| v == "1")) { return; }
+    if !trace_armed() { return; }
     if crate::frame::current() < *MIN_FRAME.get_or_init(|| std::env::var("VICTORY_FILL_DEP_MIN_FRAME").ok().and_then(|v| v.parse().ok()).unwrap_or(0)) { return; }
     let Some(fill) = ops.iter().find(|o| matches!(o.len, 32 | 48) && o.from.1 >= 0xb10000 && o.from.1.saturating_add(o.len) <= 0xb10000 + 0xae00000 && matches!(o.to, To::Slot(..))) else { return };
     let mut capture = CAPTURE.lock().unwrap_or_else(|e| e.into_inner());

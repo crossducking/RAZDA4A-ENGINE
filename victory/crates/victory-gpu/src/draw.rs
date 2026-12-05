@@ -7300,7 +7300,7 @@ fn fill_dep_enabled() -> bool {
 
 #[cfg(feature = "diagnostics")]
 fn fill_dep_declaration(list: &HostList, address: u64, len: u64) {
-    if !fill_dep_enabled() || address != 0xb10000 || len != 0xae00000 { return; }
+    if !fill_dep_enabled() || address != 0xb10000 || len != 0xae00000 || !crate::host::card_steps::trace_armed() { return; }
     static MIN_FRAME: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
     if crate::frame::current() < *MIN_FRAME.get_or_init(|| std::env::var("VICTORY_FILL_DEP_MIN_FRAME").ok().and_then(|v| v.parse().ok()).unwrap_or(0)) { return; }
     static SEEN: std::sync::Mutex<Vec<(usize, u64, u64, String)>> = std::sync::Mutex::new(Vec::new());
