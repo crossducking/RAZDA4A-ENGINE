@@ -561,6 +561,8 @@ struct Lanes {
     /// Highest concurrent staging charge in this reporting interval, if enabled.
     #[cfg(feature = "diagnostics")]
     peak_staged: Option<u64>,
+    #[cfg(feature = "diagnostics")]
+    worker_window: Option<WorkerWindow>,
     /// A start waited for staging space since the last finish.
     starved: bool,
     /// Weighted round robin: each class's virtual time (bytes × cost), and
@@ -612,6 +614,49 @@ struct Job {
 // SAFETY: as for `Lane`.
 unsafe impl Send for Job {}
 
+/// An optional cap on the normal topology-based worker count.
+fn worker_count(automatic: usize, cap: Option<&str>) -> usize {
+    cap.and_then(|number| number.trim().parse::<usize>().ok())
+        .filter(|&count| count > 0)
+        .map_or(automatic, |count| automatic.min(count))
+}
+
+#[cfg(feature = "diagnostics")]
+#[derive(Default)]
+struct WorkerWindow {
+    in_flight: usize,
+    peak: usize,
+    starts_above_eight: u64,
+    queue_samples: u64,
+    queue_total: std::time::Duration,
+    queue_max: std::time::Duration,
+    failed: u64,
+}
+
+#[cfg(feature = "diagnostics")]
+impl WorkerWindow {
+    fn start(&mut self) {
+        self.in_flight += 1;
+        self.peak = self.peak.max(self.in_flight);
+        self.starts_above_eight += u64::from(self.in_flight > 8);
+    }
+
+    fn finish(&mut self, job: &Job, started: std::time::Instant, failed: bool) {
+        self.in_flight -= 1;
+        self.failed += u64::from(failed);
+        if let Some(submitted) = job.note.submitted {
+            let queued = started.saturating_duration_since(submitted);
+            self.queue_samples += 1;
+            self.queue_total += queued;
+            self.queue_max = self.queue_max.max(queued);
+        }
+    }
+
+    fn reset(&mut self) {
+        *self = Self { in_flight: self.in_flight, peak: self.in_flight, ..Self::default() };
+    }
+}
+
 /// The scheduler, with its workers started on first use; `None` if not
 /// even one worker could start.
 fn scheduler() -> Option<&'static Scheduler> {
@@ -630,6 +675,10 @@ fn scheduler() -> Option<&'static Scheduler> {
                     peak_staged: std::env::var_os("VICTORY_DSTORAGE_STAGING_STATS")
                         .is_some_and(|value| value == "1")
                         .then_some(0),
+                    #[cfg(feature = "diagnostics")]
+                    worker_window: std::env::var_os("VICTORY_DSTORAGE_WORKER_STATS")
+                        .is_some_and(|value| value == "1")
+                        .then(WorkerWindow::default),
                     starved: false,
                     clock: [0; 3],
                     now: 0,
@@ -645,7 +694,9 @@ fn scheduler() -> Option<&'static Scheduler> {
         })
         .as_ref()?;
     STARTED.call_once(|| {
-        let workers = std::thread::available_parallelism().map_or(4, |n| n.get());
+        let automatic = std::thread::available_parallelism().map_or(4, |n| n.get());
+        let cap = std::env::var("VICTORY_DSTORAGE_WORKERS").ok();
+        let workers = worker_count(automatic, cap.as_deref());
         let started = (0..workers)
             .filter(|i| {
                 std::thread::Builder::new()
@@ -654,7 +705,7 @@ fn scheduler() -> Option<&'static Scheduler> {
                     .is_ok()
             })
             .count();
-        tracing::info!(workers = started, "dstorage: workers");
+        tracing::info!(workers = started, automatic, requested_workers = workers, "dstorage: workers");
     });
     Some(scheduler)
 }
@@ -803,7 +854,8 @@ fn work(scheduler: &'static Scheduler) {
         let reading = victory_gpu::timeline::span("streaming: a request");
         let result = execute(&job.request);
         reading.end();
-        if result.is_err() {
+        let failed = result.is_err();
+        if failed {
             victory_gpu::phase2_prof::hle_dstorage_failed();
         }
         walls_request(&job.request, &result, started);
@@ -813,7 +865,7 @@ fn work(scheduler: &'static Scheduler) {
         }
         lanes = scheduler.lock();
         lanes.finish(&job, result);
-        lanes.count(&job, started);
+        lanes.count(&job, started, failed);
         if std::mem::take(&mut lanes.starved) {
             scheduler.work.notify_all();
         }
@@ -823,7 +875,11 @@ fn work(scheduler: &'static Scheduler) {
 
 impl Lanes {
     /// Counts a finished request; every 5 s a debug line sums them up.
-    fn count(&mut self, job: &Job, started: std::time::Instant) {
+    fn count(&mut self, job: &Job, started: std::time::Instant, _failed: bool) {
+        #[cfg(feature = "diagnostics")]
+        if let Some(window) = &mut self.worker_window {
+            window.finish(job, started, _failed);
+        }
         let (requests, bytes, busy) = &mut self.done;
         *requests += 1;
         *bytes += u64::from(job.request.destination_size);
@@ -852,6 +908,28 @@ impl Lanes {
                     elapsed.as_secs_f64()
                 );
                 *peak_staged = self.staged;
+            }
+            #[cfg(feature = "diagnostics")]
+            if let Some(window) = &mut self.worker_window {
+                tracing::info!(
+                    target: "dstorage_workers",
+                    in_flight = window.in_flight,
+                    peak_in_flight = window.peak,
+                    starts_above_eight = window.starts_above_eight,
+                    queue_samples = window.queue_samples,
+                    queue_mean_ms = format_args!(
+                        "{:.3}", 1000. * window.queue_total.as_secs_f64() / window.queue_samples.max(1) as f64
+                    ),
+                    queue_max_ms = format_args!("{:.3}", 1000. * window.queue_max.as_secs_f64()),
+                    busy_workers = format_args!("{:.2}", busy.as_secs_f64() / elapsed.as_secs_f64()),
+                    destination_bytes_requested = *bytes,
+                    requests = *requests,
+                    failed = window.failed,
+                    waiting,
+                    "dstorage workers: last {:.1} s",
+                    elapsed.as_secs_f64()
+                );
+                window.reset();
             }
             tracing::debug!(
                 requests = *requests,
@@ -895,6 +973,10 @@ impl Lanes {
         #[cfg(feature = "diagnostics")]
         if let Some(peak_staged) = &mut self.peak_staged {
             *peak_staged = (*peak_staged).max(self.staged);
+        }
+        #[cfg(feature = "diagnostics")]
+        if let Some(window) = &mut self.worker_window {
+            window.start();
         }
         let size = u64::from(request.destination_size.max(request.source_size)).max(1);
         self.now = self.clock[class];
@@ -949,6 +1031,10 @@ impl Lanes {
             match command {
                 Command::Read(mut read) => {
                     read.note.submitted(&read.request, early);
+                    #[cfg(feature = "diagnostics")]
+                    if self.worker_window.is_some() && read.note.submitted.is_none() {
+                        read.note.submitted = Some(std::time::Instant::now());
+                    }
                     lane.reads.push_back((seq, read));
                 }
                 Command::Status(status) => lane.statuses.push_back((seq, status)),
@@ -2360,6 +2446,8 @@ mod tests {
             staging,
             #[cfg(feature = "diagnostics")]
             peak_staged: Some(0),
+            #[cfg(feature = "diagnostics")]
+            worker_window: None,
             starved: false,
             clock: [0; 3],
             now: 0,
@@ -2377,6 +2465,39 @@ mod tests {
         let lane = lanes.lanes.get_mut(&id).unwrap();
         let note = Note::default();
         lane.unsubmitted.push(Command::Read(Read { request: r, note }));
+    }
+
+    #[test]
+    fn physical_worker_cap_preserves_the_automatic_default() {
+        for setting in [None, Some(""), Some("0"), Some("invalid"), Some("16")] {
+            assert_eq!(worker_count(12, setting), 12);
+        }
+        assert_eq!(worker_count(12, Some(" 8 ")), 8);
+        assert_eq!(worker_count(4, Some("8")), 4);
+        assert_eq!(worker_count(12, Some("1")), 1);
+    }
+
+    #[cfg(feature = "diagnostics")]
+    #[test]
+    fn worker_window_keeps_running_requests_at_the_interval_boundary() {
+        let mut window = WorkerWindow::default();
+        for _ in 0..10 {
+            window.start();
+        }
+        assert_eq!((window.in_flight, window.peak, window.starts_above_eight), (10, 10, 2));
+        window.reset();
+        assert_eq!((window.in_flight, window.peak, window.starts_above_eight), (10, 10, 0));
+        let now = std::time::Instant::now();
+        let mut lanes = lanes(STAGING);
+        lanes.lanes.insert(0, Lane::new(0, 100));
+        read(&mut lanes, 0, 0, 64);
+        lanes.submit(0, false);
+        let mut job = lanes.start().unwrap();
+        job.note.submitted = Some(now);
+        window.finish(&job, now + std::time::Duration::from_millis(12), true);
+        assert_eq!((window.in_flight, window.queue_samples, window.failed), (9, 1, 1));
+        assert_eq!(window.queue_total, std::time::Duration::from_millis(12));
+        assert_eq!(window.queue_max, window.queue_total);
     }
 
     #[test]
