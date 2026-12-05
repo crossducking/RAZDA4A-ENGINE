@@ -44,14 +44,42 @@ pub(crate) fn sources(data: &[u8]) -> Vec<Source<'_>> {
     if sgd5::is_sgd5(data) {
         out.extend(sgd5::records(data).map(Source::Packed));
     }
-    let raw = memchr::memmem::find_iter(data, b"DXBC")
-        .filter(|&offset| Container::parse(&data[offset..]).is_ok())
-        .map(|offset| Source::Raw {
+    let raw = memchr::memmem::find_iter(data, b"DXBC").filter_map(|offset| {
+        let container = Container::parse(&data[offset..]).ok()?;
+        Some(Source::Raw {
             offset,
-            data: &data[offset..],
-        });
+            data: container.as_bytes(),
+        })
+    });
     out.extend(raw);
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn raw_sources_keep_neighboring_containers_out_of_their_cache_keys() {
+        let mut first = [0; 32];
+        first[..4].copy_from_slice(b"DXBC");
+        first[4] = 1;
+        first[24..28].copy_from_slice(&32u32.to_le_bytes());
+        let mut second = first;
+        second[4] = 2;
+
+        let mut packed = first.to_vec();
+        packed.extend_from_slice(&second);
+        packed.extend_from_slice(b"trailing metadata");
+
+        let sources = sources(&packed);
+        assert_eq!(sources.len(), 2);
+        for (source, expected) in sources.iter().zip([first, second]) {
+            let bytes = source.bytes().unwrap();
+            assert_eq!(bytes.as_ref(), expected.as_slice());
+            assert_eq!(blake3::hash(&bytes), blake3::hash(&expected));
+        }
+    }
 }
 
 #[derive(Default)]
