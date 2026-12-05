@@ -3574,6 +3574,27 @@ unsafe impl Send for Shadow {}
 // SAFETY: as above.
 unsafe impl Sync for Shadow {}
 
+#[cfg(feature = "diagnostics")]
+static FILL_DEP_TARGET: std::sync::Mutex<Option<(usize, usize, u64, std::time::Instant)>> = std::sync::Mutex::new(None);
+#[cfg(feature = "diagnostics")]
+static FILL_DEP_ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Observe only the selected small source in the next overlapping relay merge.
+#[cfg(feature = "diagnostics")]
+pub(crate) fn fill_dep_trace_select(src: usize, len: usize, shadow_id: Option<u64>) {
+    if std::env::var_os("VICTORY_FILL_DEP_TRACE").is_some_and(|v| v == "1") {
+        let Some(shadow_id) = shadow_id else {
+            tracing::info!(source = format_args!("{src:#x}"), len, "fill dependency trace: ambiguous or missing writer shadow; no comparison");
+            return;
+        };
+        if let Some(end) = src.checked_add(len) {
+            *FILL_DEP_TARGET.lock().unwrap_or_else(|e| e.into_inner()) = Some((src, end, shadow_id, std::time::Instant::now()));
+            FILL_DEP_ACTIVE.store(true, std::sync::atomic::Ordering::Release);
+            tracing::info!(source = format_args!("{src:#x}"), len, shadow_id, "fill dependency trace: selected; no relay comparison yet");
+        }
+    }
+}
+
 impl Shadow {
     /// The host GPU address of a title address inside the buffer.
     pub(crate) fn gpu(&self, address: u64) -> u64 {
@@ -5325,6 +5346,46 @@ impl Shadow {
         // does write it (the title's bytes put in under shader writes)
         // holds the lock held here.
         let held = unsafe { std::slice::from_raw_parts_mut(self.data.add(at), gpu.len()) };
+        #[cfg(feature = "diagnostics")]
+        if FILL_DEP_ACTIVE.load(std::sync::atomic::Ordering::Acquire) {
+            let mut target = FILL_DEP_TARGET.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some((from, to, shadow_id, selected)) = *target {
+                if selected.elapsed() > std::time::Duration::from_secs(5) {
+                    tracing::info!(source = format_args!("{from:#x}"), source_len = to - from,
+                        "fill dependency trace: expired without relay comparison");
+                    *target = None;
+                    FILL_DEP_ACTIVE.store(false, std::sync::atomic::Ordering::Release);
+                } else if self.id() == shadow_id {
+                let base = start.saturating_add(at);
+                let lo = from.max(base);
+                let hi = to.min(base.saturating_add(gpu.len()));
+                if lo < hi {
+                    let (a, b) = (lo - start, hi - start);
+                    let skip = {
+                        let dirty = card.dirty.lock().unwrap_or_else(|e| e.into_inner());
+                        let sent = card.sent.lock().unwrap_or_else(|e| e.into_inner());
+                        let mut skip: Vec<_> = dirty.iter().copied().filter(|&(x, y)| x < b && y > a).collect();
+                        sent.near(fetched_after, a, b, &mut skip);
+                        skip
+                    };
+                    let mut compared = 0usize;
+                    let mut changed = 0usize;
+                    for (x, y) in outside(a, b, skip) {
+                        for i in x..y {
+                            compared += 1;
+                            changed += usize::from(gpu[i - at] != held[i - at]);
+                        }
+                    }
+                    tracing::info!(source = format_args!("{from:#x}"), source_len = to - from,
+                        covered_from = format_args!("{lo:#x}"), covered_len = hi - lo,
+                        compared, changed, excluded = hi - lo - compared, fetched_after, shadow_id,
+                        "fill dependency trace: relay comparison; equal does not exclude same-value writes");
+                    *target = None;
+                    FILL_DEP_ACTIVE.store(false, std::sync::atomic::Ordering::Release);
+                }
+                }
+            }
+        }
         let Some(first) = first_difference(gpu, held) else {
             return 0;
         };

@@ -1002,6 +1002,8 @@ impl Host {
         match taken {
             Ok(taken) => taken,
             Err(why) => {
+                #[cfg(feature = "diagnostics")]
+                trace_small_refusal(&written, runs, why);
                 DONE[3].fetch_add(1, Ordering::Relaxed);
                 crate::port_cbv::TRACE_CARD_STEPS[3].fetch_add(1, Ordering::Relaxed);
                 #[cfg(feature = "diagnostics")]
@@ -1252,6 +1254,8 @@ impl Host {
         crate::port_cbv::TRACE_CARD_STEPS[2].fetch_add(bytes, Ordering::Relaxed);
         #[cfg(feature = "diagnostics")]
         noted(&ops);
+        #[cfg(feature = "diagnostics")]
+        trace_planned_ops(&ops);
         spent.end();
         let mut taken_steps: Vec<(usize, Vec<u64>)> = Vec::with_capacity(runs.len().min(16));
         for &(i, _) in &chosen {
@@ -1288,6 +1292,121 @@ impl Host {
         name(&between, || "copies of title memory on the card".into());
         let list = self.new_list().ok()?;
         Some(Own { list, between })
+    }
+}
+
+/// Bounded, opt-in snapshots. The additional plans are observational and
+/// never choose or execute GPU work.
+#[cfg(feature = "diagnostics")]
+fn trace_small_refusal(written: &[(usize, usize)], runs: &[&HostList], why: &str) {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    static MIN_FRAME: OnceLock<u64> = OnceLock::new();
+    static CAPTURE: Mutex<(u32, Option<std::time::Instant>)> = Mutex::new((0, None));
+    if !*ENABLED.get_or_init(|| std::env::var_os("VICTORY_FILL_DEP_TRACE").is_some_and(|v| v == "1")) {
+        return;
+    }
+    let min_frame = *MIN_FRAME.get_or_init(|| std::env::var("VICTORY_FILL_DEP_MIN_FRAME").ok().and_then(|v| v.parse().ok()).unwrap_or(0));
+    if crate::frame::current() < min_frame { return; }
+    let (does, steps, targets) = does_of(written, runs);
+    let Some((first, &(Does::Fill { src, len, .. }))) = does.iter().enumerate()
+        .find(|(_, d)| matches!(d, Does::Fill { src, len: 32 | 48, asked: true, .. } if *src >= 0xb10000 && src.saturating_add(match d { Does::Fill { len, .. } => *len, _ => 0 }) <= 0xb10000 + 0xae00000)) else { return };
+    let mut capture = CAPTURE.lock().unwrap_or_else(|e| e.into_inner());
+    if capture.0 >= 4 || capture.1.is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(10)) { return; }
+    capture.0 += 1;
+    capture.1 = Some(std::time::Instant::now());
+    let sample = capture.0;
+    drop(capture);
+    let writer_id = {
+        let line = line();
+        let mut ids = writers(&line.line).into_iter().chain(line.landing.iter().map(|w| Writer { shadow: w.shadow.clone(), ..*w }))
+            .filter(|w| meet((src, src.saturating_add(len)), (w.from, w.to)))
+            .map(|w| w.shadow.as_ref().map(|s| s.id())).collect::<Vec<_>>();
+        ids.sort_unstable();
+        ids.dedup();
+        if ids.len() == 1 { ids[0] } else { None }
+    };
+    crate::shadow::fill_dep_trace_select(src, len, writer_id);
+    let target = match &targets[first] {
+        Some(FillTo::Slot(heap, index)) => Some((*heap, *index)),
+        _ => None,
+    };
+    let mut behind = None;
+    let ordered = plan(&does, 2, true, &mut behind);
+    let mut unordered_behind = None;
+    let unordered = plan(&does, 2, false, &mut unordered_behind);
+    let location = |i: usize| (runs.iter().position(|l| std::ptr::from_ref::<HostList>(l) as usize == steps[i].0), steps[i].0, steps[i].1);
+    let pair = behind.map(|(p, r)| (location(p), location(r), does[p], does[r]));
+    let unordered_pair = unordered_behind.map(|(p, r)| (location(p), location(r), does[p], does[r]));
+    let cut = behind.and_then(|(p, r)| {
+        let a = location(p).0?;
+        let b = location(r).0?;
+        (b > a).then_some(a + 1)
+    });
+    tracing::info!(sample, frame = crate::frame::current(), reason = why, fill = ?does[first], location = ?location(first), target_slot = ?target, writer_id = ?writer_id,
+        stage2_ordered = ?ordered.as_ref().map(|v| v.len()), stage2_unordered = ?unordered.as_ref().map(|v| v.len()),
+        placed_reader = ?pair, unordered_placed_reader = ?unordered_pair, cut = ?cut, "fill dependency trace: refusal");
+    let asked_copies: Vec<_> = does.iter().enumerate().filter(|(_, d)| matches!(d, Does::Copy { asked: true, .. })).collect();
+    tracing::info!(sample, count = asked_copies.len(), shown = asked_copies.len().min(20), "fill dependency trace: blocked copies in submission");
+    for (i, d) in asked_copies.into_iter().take(20) {
+        tracing::info!(sample, location = ?location(i), before_fill = i < first, step = ?d, "fill dependency trace: blocked copy");
+    }
+    let mut ranges = vec![(src, src.saturating_add(len))];
+    for (i, d) in does.iter().enumerate() {
+        if let Does::Copy { dst, src, len, .. } | Does::Placed { dst, src, len } = *d {
+            if ranges.iter().any(|&(a, b)| meet((a, b), (src, src.saturating_add(len))) || meet((a, b), (dst, dst.saturating_add(len)))) {
+                tracing::info!(location = ?location(i), step = ?d, "fill dependency trace: intersecting ordered copy");
+                ranges.push((src, src.saturating_add(len)));
+                ranges.push((dst, dst.saturating_add(len)));
+                if ranges.len() >= 33 { break; }
+            }
+        }
+    }
+    let line = line();
+    for item in &line.line {
+        if let Late::Run(flight) = item {
+            for &i in &flight.order {
+                let host = flight.lists[i].host();
+                for (step, d) in host.deferred().copies.iter().enumerate() {
+                    if let Step::GpuWrite(_, at, len) = d {
+                        if ranges.iter().any(|&r| meet(r, (*at, at.saturating_add(*len)))) {
+                            tracing::info!(flight = flight.number, list = ?(host as *const HostList), command_list = host.list.as_raw() as usize, step, from = format_args!("{at:#x}"), len, "fill dependency trace: declared GPU writer");
+                        }
+                    }
+                }
+            }
+        }
+    }
+    drop(line);
+    let wide = WIDE_WRITES.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(wide) = wide.as_ref() {
+        for (&(from, to, pipeline), (count, shaders)) in wide {
+            if ranges.iter().any(|&r| meet(r, (from, to))) {
+                tracing::info!(from = format_args!("{from:#x}"), to = format_args!("{to:#x}"), pipeline, count, shaders, "fill dependency trace: matching wide-write census (not attributed to flight)");
+            }
+        }
+    }
+}
+
+#[cfg(feature = "diagnostics")]
+fn trace_planned_ops(ops: &[Op]) {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    static MIN_FRAME: OnceLock<u64> = OnceLock::new();
+    static CAPTURE: Mutex<(u32, Option<std::time::Instant>)> = Mutex::new((0, None));
+    if !*ENABLED.get_or_init(|| std::env::var_os("VICTORY_FILL_DEP_TRACE").is_some_and(|v| v == "1")) { return; }
+    if crate::frame::current() < *MIN_FRAME.get_or_init(|| std::env::var("VICTORY_FILL_DEP_MIN_FRAME").ok().and_then(|v| v.parse().ok()).unwrap_or(0)) { return; }
+    let Some(fill) = ops.iter().find(|o| matches!(o.len, 32 | 48) && o.from.1 >= 0xb10000 && o.from.1.saturating_add(o.len) <= 0xb10000 + 0xae00000 && matches!(o.to, To::Slot(..))) else { return };
+    let mut capture = CAPTURE.lock().unwrap_or_else(|e| e.into_inner());
+    if capture.0 >= 4 || capture.1.is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(10)) { return; }
+    capture.0 += 1;
+    capture.1 = Some(std::time::Instant::now());
+    let sample = capture.0;
+    drop(capture);
+    let target = match &fill.to { To::Slot(heap, index) => Some((*heap, *index)), _ => None };
+    tracing::info!(sample, frame = crate::frame::current(), src = format_args!("{:#x}", fill.from.1), len = fill.len, level = fill.level, target = ?target, ops = ops.len(), "fill dependency trace: GPU steps recorded, pending submission");
+    for op in ops.iter().filter(|o| matches!(o.to, To::Copy(..))).take(20) {
+        if let To::Copy(_, dst) = &op.to {
+            tracing::info!(sample, src = format_args!("{:#x}", op.from.1), dst = format_args!("{dst:#x}"), len = op.len, level = op.level, "fill dependency trace: recorded GPU copy");
+        }
     }
 }
 
