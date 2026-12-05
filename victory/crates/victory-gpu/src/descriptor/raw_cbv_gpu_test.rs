@@ -104,6 +104,14 @@ fn hardware_raw_cbv_quads_match_gpu_snapshot_after_fence_reuse() {
             "expected a hardware adapter"
         );
     }
+    if let Some(reason) = crate::pipeline::host::runtime_refuses(
+        D3D12_ROOT_SIGNATURE_FLAG_CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED,
+    ) {
+        panic!(
+            "D3D12 rejected directly indexed heaps: {reason}. On Windows 10, stage the Agility SDK \
+             in the Cargo profile before building and run the test from the profile's deps directory."
+        );
+    }
     let heap = HostHeap::new(false, 2).expect("native view heap");
     let direct_slot = heap.dynamic(2).expect("two dynamic table slots");
     let snapshot_slot = direct_slot + 1;
@@ -130,7 +138,12 @@ fn hardware_raw_cbv_quads_match_gpu_snapshot_after_fence_reuse() {
         };
         let pipeline = host.device.CreateComputePipelineState(&pipeline_desc);
         std::mem::ManuallyDrop::drop(&mut pipeline_desc.pRootSignature);
-        let pipeline: ID3D12PipelineState = pipeline.unwrap();
+        let pipeline: ID3D12PipelineState = pipeline.unwrap_or_else(|error| {
+            let detail = host.log_messages().unwrap_or_else(|| {
+                "enable VICTORY_D3D12_DEBUG=1 in a diagnostics build for debug layer output".into()
+            });
+            panic!("create the SM 6.6 test pipeline: {error}. {detail}");
+        });
 
         let base = source.GetGPUVirtualAddress();
         let snapshot_base = snapshot.GetGPUVirtualAddress();
