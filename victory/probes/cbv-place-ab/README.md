@@ -18,7 +18,11 @@ The generated result must say `complete`. Both control probes must report the sa
 driver and raw shader fingerprint with zero pending, rejected, or terminated work.
 A previously warmed raw-off cache can provide title shader containers and pipeline
 recipes. Start the new snapshot without its compiled host shaders or host PSOs.
-Clone the new raw-on snapshot for each arm. Review runtime pipeline creation and
+Clone the new raw-on snapshot for each arm. `warm --used` primes the AMD driver cache
+and writes Victory shader translations. A Victory host PSO library is produced by
+a running game. If the measured slice still creates pipelines, use a separate
+120-second raw-on route to seed it, freeze that completed snapshot and restart
+both measured arms from it. Review runtime pipeline creation and
 dropped draws in the measured interval before using the pair for a performance claim.
 The offline recipe list only covers pipelines encountered in the seed.
 

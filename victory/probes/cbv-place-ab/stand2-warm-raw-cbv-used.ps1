@@ -116,11 +116,6 @@ try {
         } finally {
             $env:VICTORY_PORT_CBV_PLACE = '0'
         }
-        $library = Join-Path $book 'host-pipelines.bin'
-        if (!(Test-Path -LiteralPath $library -PathType Leaf) -or
-            (Get-Item -LiteralPath $library).Length -eq 0) {
-            throw 'The warm workers did not leave a host PSO library'
-        }
         $status.status = 'complete'
     } else {
         $status.status = 'probe-only'
