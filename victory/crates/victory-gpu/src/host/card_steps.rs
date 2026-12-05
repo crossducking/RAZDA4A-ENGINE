@@ -1243,9 +1243,21 @@ impl Host {
                 });
             });
         }
-        let copies = ops.iter().filter(|op| matches!(op.to, To::Copy(..))).count();
+        let (mut copies, mut bytes, mut cbv_fills, mut cbv_bytes) = (0usize, 0u64, 0u64, 0u64);
+        for op in &ops {
+            bytes += op.len as u64;
+            match &op.to {
+                To::Copy(..) => copies += 1,
+                To::Slot(..) => {
+                    cbv_fills += 1;
+                    cbv_bytes += op.len as u64;
+                }
+                To::Buffer(..) => {}
+            }
+        }
         let fills = (ops.len() - copies) as u64;
-        let bytes: u64 = ops.iter().map(|op| op.len as u64).sum();
+        crate::phase2_prof::inc_by(crate::phase2_prof::c::CBV_GPU_FILLS, cbv_fills);
+        crate::phase2_prof::inc_by(crate::phase2_prof::c::CBV_GPU_FILL_BYTES, cbv_bytes);
         DONE[0].fetch_add(fills, Ordering::Relaxed);
         DONE[1].fetch_add(copies as u64, Ordering::Relaxed);
         DONE[2].fetch_add(bytes, Ordering::Relaxed);

@@ -9364,6 +9364,7 @@ impl HostList {
         let copies_slice = &self.deferred().copies;
         crate::phase2_prof::inc_by(crate::phase2_prof::c::DEF_STEPS_TOTAL, copies_slice.len() as u64);
         let mut taken_skipped = 0u64;
+        let (mut cbv_fills, mut cbv_bytes) = (0u64, 0u64);
         for (i, step) in copies_slice.iter().enumerate() {
             if matches!(step, Step::Copy(..) | Step::Fill(..)) && taken(i) {
                 taken_skipped += 1;
@@ -9398,7 +9399,11 @@ impl HostList {
                     }
                     (started, len)
                 }
-                &Step::Fill(dst, src, len, _) => {
+                &Step::Fill(dst, src, len, ref target) => {
+                    if matches!(target, Some(card_steps::FillTo::Slot(..))) {
+                        cbv_fills += 1;
+                        cbv_bytes += len as u64;
+                    }
                     let _p2_df = crate::phase2_prof::span(crate::phase2_prof::t::DEF_STEP_FILL);
                     #[cfg(feature = "diagnostics")]
                     {
@@ -9506,6 +9511,8 @@ impl HostList {
                 crate::wc::up(at, copied as u64);
             }
         }
+        crate::phase2_prof::inc_by(crate::phase2_prof::c::CBV_CPU_FILLS, cbv_fills);
+        crate::phase2_prof::inc_by(crate::phase2_prof::c::CBV_CPU_FILL_BYTES, cbv_bytes);
         if taken_skipped > 0 {
             crate::phase2_prof::inc_by(crate::phase2_prof::c::DEF_STEPS_TAKEN_SKIP, taken_skipped);
         }

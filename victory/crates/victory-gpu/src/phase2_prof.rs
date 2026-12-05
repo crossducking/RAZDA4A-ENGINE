@@ -288,7 +288,12 @@ pub(crate) mod c {
     pub(crate) const BATCH_UAV_TRIMMED: usize = 109;
     pub(crate) const BATCH_UAV_OVERFLOW: usize = 110;
 
-    pub(crate) const COUNT: usize = 111;
+    pub(crate) const CBV_CPU_FILLS: usize = 111;
+    pub(crate) const CBV_CPU_FILL_BYTES: usize = 112;
+    pub(crate) const CBV_GPU_FILLS: usize = 113;
+    pub(crate) const CBV_GPU_FILL_BYTES: usize = 114;
+
+    pub(crate) const COUNT: usize = 115;
 }
 
 pub(crate) mod lock {
@@ -815,6 +820,15 @@ pub(crate) fn emit_breakdown(presented_total: u64) {
         cntf(c::CBV_FAIL_UNALIGNED),
         cntf(c::CBV_FAIL_LISTED_RECHECK),
         cntf(c::CBV_FAIL_LISTVIEWS_FULL),
+    );
+
+    tracing::info!(
+        target: "phase2_prof",
+        "PHASE2_CBV_SLOT_FILLS: cpu={:.1} ({:.1} bytes/frame) gpu={:.1} ({:.1} logical bytes/frame)",
+        cntf(c::CBV_CPU_FILLS),
+        cntf(c::CBV_CPU_FILL_BYTES),
+        cntf(c::CBV_GPU_FILLS),
+        cntf(c::CBV_GPU_FILL_BYTES),
     );
 
     tracing::info!(
