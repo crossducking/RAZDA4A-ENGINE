@@ -4293,6 +4293,9 @@ impl State {
                         }
                         // SAFETY: an open list with everything set.
                         unsafe { l6.DispatchMesh(x.min(65_535), 1, 1) };
+                        if x != 0 {
+                            crate::route_gate::mesh_recorded();
+                        }
                         self.drew(list, Some(p));
                         self.mesh_scissor(list, false);
                         DRAWN.fetch_add(1, Ordering::Relaxed);
@@ -4382,6 +4385,7 @@ impl State {
             cmds.ResourceBarrier(&[crate::host::transition(&scratch, readable, before)]);
         }
         if prepared {
+            crate::route_gate::mesh_recorded();
             self.drew(list, Some(raster));
             DRAWN.fetch_add(1, Ordering::Relaxed);
         }
@@ -6871,6 +6875,9 @@ impl State {
             )
         };
         if kind == MESH {
+            if max != 0 {
+                crate::route_gate::mesh_recorded();
+            }
             self.mesh_scissor(list, false);
         }
         if kind == DISPATCH {

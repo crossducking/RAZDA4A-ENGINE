@@ -7077,6 +7077,7 @@ impl Host {
         sync_heaps: bool,
     ) -> Option<(std::sync::MutexGuard<'a, u64>, Sent)> {
         let _p2_sub_total = crate::phase2_prof::span(crate::phase2_prof::t::SUB_TOTAL);
+        crate::route_gate::submit_started();
         #[cfg(feature = "diagnostics")]
         let called = std::time::Instant::now();
         #[cfg(feature = "diagnostics")]
@@ -11206,6 +11207,7 @@ struct FramePacing {
     last_drawn: u64,
     samples: Vec<f32>,
     csv: Option<std::io::BufWriter<std::fs::File>>,
+    route_gate: Option<crate::route_gate::RouteGate>,
 }
 
 impl FramePacing {
@@ -11226,16 +11228,23 @@ impl FramePacing {
             last_drawn: crate::draw::drawn(),
             samples: Vec::with_capacity(512),
             csv,
+            route_gate: crate::route_gate::RouteGate::open(now),
         }
     }
 
-    fn record(&mut self) {
+    fn record(&mut self, presented: bool) {
         let now = std::time::Instant::now();
         let drawn = crate::draw::drawn();
         let draws = drawn.saturating_sub(self.last_drawn);
         self.last_drawn = drawn;
         if let Some(prev) = self.last.replace(now) {
             let dt_ms = (now - prev).as_secs_f64() * 1000.0;
+            if let Some(gate) = &mut self.route_gate
+                && let Err(error) = gate.record(now, now - self.started, draws, presented)
+            {
+                tracing::warn!(%error, "could not write route gate telemetry");
+                self.route_gate = None;
+            }
             crate::phase2_prof::on_present_frame(dt_ms, draws);
             self.samples.push(dt_ms as f32);
             if let Some(csv) = self.csv.as_mut() {
@@ -11310,7 +11319,7 @@ impl Meter {
     /// per-frame pacing and periodic telemetry stay alive even when the display
     /// is asleep or occluded (without changing `record_present` semantics).
     fn record_occluded(&mut self, hwnd: HWND) {
-        self.pacing.record();
+        self.pacing.record(false);
         self.occluded_frames += 1;
         #[cfg(feature = "diagnostics")]
         {
@@ -11337,7 +11346,7 @@ impl Meter {
         if status != S_OK {
             return false;
         }
-        self.pacing.record();
+        self.pacing.record(true);
         self.frame(hwnd);
         true
     }

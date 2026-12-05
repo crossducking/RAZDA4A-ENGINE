@@ -594,6 +594,7 @@ impl HostPipeline {
                 || {
                     let _p2_c = crate::phase2_prof::span(crate::phase2_prof::t::PSO_CREATE_CS);
                     crate::phase2_prof::inc(crate::phase2_prof::c::PSO_LIVE_COMPILES);
+                    crate::route_gate::pso_create();
                     unsafe { host.device.CreateComputePipelineState(&desc) }
                 },
             );
@@ -791,6 +792,7 @@ impl HostPipeline {
                 || {
                     let _p2_c = crate::phase2_prof::span(crate::phase2_prof::t::PSO_CREATE_GFX);
                     crate::phase2_prof::inc(crate::phase2_prof::c::PSO_LIVE_COMPILES);
+                    crate::route_gate::pso_create();
                     unsafe { host.device.CreateGraphicsPipelineState(desc) }
                 },
             )
