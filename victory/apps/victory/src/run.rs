@@ -156,6 +156,7 @@ pub fn run(
         // Before the host's own memory (the image read below, the GPU
         // device, the caches) takes the space the title's 32-bit memory needs.
         victory_hle::modules::xmem::low_guards::install();
+        victory_loader::pin_host_code_if_requested();
     }
     let cfg = victory_core::Config::load()?;
     let fsr = fsr_4k::FsrPreset::requested()?;
