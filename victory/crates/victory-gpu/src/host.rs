@@ -4908,6 +4908,8 @@ fn late_line(frames: f64) {
     crate::port::log(frames);
     crate::port_cbv::log(frames);
     crate::watch::port_guard_line(frames);
+    #[cfg(feature = "diagnostics")]
+    crate::watch::log_kept_ahead();
     crate::port_journal::line(frames);
     crate::picked::log(frames);
     #[cfg(feature = "diagnostics")]
@@ -7200,7 +7202,10 @@ impl Host {
         // a timing run to time each on its own (`VICTORY_GPU_TIMING`).
         #[cfg(feature = "diagnostics")]
         let mut marks: Vec<(usize, crate::copystat::Timed)> = Vec::with_capacity(2 * runs.len() + 3);
-        let mut batch = Batch::default();
+        let mut batch = Batch {
+            refresh_asking: crate::watch::RefreshAsking::for_submission(),
+            ..Batch::default()
+        };
         #[cfg(feature = "diagnostics")]
         let split = Split::begin();
         // The time a settle of flights takes inside this preparing: the
@@ -7333,6 +7338,8 @@ impl Host {
             stage.next("submit: the last refreshes");
             batch.flush();
             crate::watch::ask_once_end();
+            #[cfg(feature = "diagnostics")]
+            batch.refresh_asking.publish();
         }
         #[cfg(feature = "diagnostics")]
         split.part(2);
@@ -9757,6 +9764,7 @@ mod wide_refresh_tests {
 #[derive(Default)]
 struct Batch {
     refreshes: Vec<(std::sync::Arc<crate::shadow::Shadow>, usize, usize)>,
+    refresh_asking: crate::watch::RefreshAsking,
     /// Where each copy (by address) is in `refreshes`: the list that makes
     /// the heap's buffers ready adds some 4,100 copies, and searching them
     /// for every refresh of a submission was tens of millions of
@@ -10413,8 +10421,9 @@ impl Batch {
         let ahead = spans.len() > 1;
         if ahead {
             let _p2_rfa = crate::phase2_prof::span(crate::phase2_prof::t::RF_ASK_AHEAD);
-            let ranges: Vec<(usize, usize)> = spans.iter().filter(|r| r.0.asked_ahead()).map(|r| (r.1, r.2)).collect();
-            crate::watch::ask_ahead(&ranges);
+            self.refresh_asking.ask(spans.len(), || {
+                spans.iter().filter(|r| r.0.asked_ahead()).map(|r| (r.1, r.2)).collect()
+            });
         }
         #[cfg(feature = "diagnostics")]
         FLUSHES[3].fetch_add(spans.len() as u64, Ordering::Relaxed);
@@ -10579,13 +10588,9 @@ impl Batch {
         let ahead = self.refreshes.len() > 1;
         if ahead {
             let started = std::time::Instant::now();
-            let ranges: Vec<(usize, usize)> = self
-                .refreshes
-                .iter()
-                .filter(|r| r.0.asked_ahead())
-                .map(|r| (r.1, r.2))
-                .collect();
-            crate::watch::ask_ahead(&ranges);
+            self.refresh_asking.ask(self.refreshes.len(), || {
+                self.refreshes.iter().filter(|r| r.0.asked_ahead()).map(|r| (r.1, r.2)).collect()
+            });
             PREPARING[0].fetch_add(started.elapsed().as_micros() as u64, Ordering::Relaxed);
         }
         if wide_refresh() && self.refreshes.len() >= 4 {

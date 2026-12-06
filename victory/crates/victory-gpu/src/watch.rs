@@ -858,6 +858,76 @@ pub(crate) fn ask_ahead(ranges: &[(usize, usize)]) {
     ask_ahead_held(ranges, false);
 }
 
+/// A submission's choices and counters for grouped refreshes.
+#[derive(Default)]
+pub(crate) struct RefreshAsking {
+    skip_kept_ahead: bool,
+    #[cfg(feature = "diagnostics")]
+    skipped: [u64; 2],
+}
+
+impl RefreshAsking {
+    pub(crate) fn for_submission() -> Self {
+        const SWITCH: &str = "VICTORY_SKIP_KEPT_AHEAD";
+        #[cfg(feature = "diagnostics")]
+        {
+            static BIT: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
+            if let Some(bit) = *BIT.get_or_init(|| crate::ab::bit(SWITCH)) {
+                return Self { skip_kept_ahead: crate::ab::on(bit), ..Self::default() };
+            }
+        }
+        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let skip_kept_ahead = *ON.get_or_init(|| {
+            let value = std::env::var_os(SWITCH);
+            let on = value.as_deref().is_some_and(|v| v == "1");
+            if value.is_some() {
+                tracing::info!(on, "static VICTORY_SKIP_KEPT_AHEAD setting");
+            }
+            on
+        });
+        Self { skip_kept_ahead, ..Self::default() }
+    }
+
+    pub(crate) fn ask(&mut self, input_ranges: usize, build: impl FnOnce() -> Vec<(usize, usize)>) {
+        // The submitting thread serializes group preparation with ask_once_end.
+        // Workers still ask about ranges the standing journal does not cover.
+        // On contention let the original path decide after preparing the ranges.
+        if self.skip_kept_ahead && JOURNAL.try_read().is_ok_and(|j| j.kept) {
+            #[cfg(feature = "diagnostics")]
+            {
+                self.skipped[0] += 1;
+                self.skipped[1] += input_ranges as u64;
+            }
+            return;
+        }
+        let _ = input_ranges;
+        ask_ahead(&build());
+    }
+
+    #[cfg(feature = "diagnostics")]
+    pub(crate) fn publish(&self) {
+        use std::sync::atomic::Ordering::Relaxed;
+        if self.skipped[0] != 0 {
+            for (counter, value) in KEPT_AHEAD_SKIPPED.iter().zip(self.skipped) {
+                counter.fetch_add(value, Relaxed);
+            }
+        }
+    }
+}
+
+#[cfg(feature = "diagnostics")]
+static KEPT_AHEAD_SKIPPED: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
+
+#[cfg(feature = "diagnostics")]
+pub(crate) fn log_kept_ahead() {
+    use std::sync::atomic::Ordering::Relaxed;
+    let skipped_groups = KEPT_AHEAD_SKIPPED[0].swap(0, Relaxed);
+    if skipped_groups != 0 {
+        let unvisited_ranges = KEPT_AHEAD_SKIPPED[1].swap(0, Relaxed);
+        tracing::info!(skipped_groups, unvisited_ranges, "kept journal refresh preparation skipped");
+    }
+}
+
 /// [`ask_ahead`]; `held`: the caller holds everything ([`Asking::hold_all`]).
 fn ask_ahead_held(ranges: &[(usize, usize)], held: bool) {
     let mut pieces: Vec<(usize, usize)> = ranges
@@ -4671,8 +4741,16 @@ mod tests {
         // SAFETY: committed pages of ours.
         unsafe { ((p + PAGE) as *mut u8).write_volatile(1) };
         ask_rest(&ranges, false);
+        let mut refresh = RefreshAsking { skip_kept_ahead: true, ..RefreshAsking::default() };
+        refresh.ask(ranges.len(), || panic!("the standing journal already covers this group"));
         let last = journal().notes.range(p / PAGE + 1, p / PAGE + 2).first().map(|n| n.1);
         ask_once_end();
+        let mut built = false;
+        refresh.ask(ranges.len(), || {
+            built = true;
+            ranges.to_vec()
+        });
+        assert!(built, "refreshes after ask_once_end still prepare their ranges");
         assert!(last.is_some_and(|last| last > copied), "{last:?} is not after {copied}");
         // SAFETY: our allocation.
         unsafe { VirtualFree(p as *mut _, 0, MEM_RELEASE) };
@@ -6220,6 +6298,7 @@ mod port7_tests {
             s.spawn(move || {
                 let mut last = [0u64; HALF];
                 let mut seed = 99;
+                let mut refresh = RefreshAsking { skip_kept_ahead: true, ..RefreshAsking::default() };
                 for round in 0..400 {
                     PORT_JOURNAL_IN_TEST.set(port == 1 || round % 2 == 0);
                     let before: Vec<usize> = (0..3).map(|_| rng(&mut seed, HALF)).collect();
@@ -6230,6 +6309,7 @@ mod port7_tests {
                     let ranges: Vec<(usize, usize)> =
                         (0..4).map(|k| (at + (HALF + k * 6) * PAGE, at + (HALF + k * 6 + 6) * PAGE)).collect();
                     ask_once(&ranges);
+                    refresh.ask(ranges.len(), || ranges.clone());
                     let told = rng(&mut seed, HALF);
                     // SAFETY: committed memory of ours.
                     unsafe { ((at + (HALF + told) * PAGE + 64) as *mut u64).write_volatile(round) };
