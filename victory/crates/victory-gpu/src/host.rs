@@ -5646,6 +5646,7 @@ impl Host {
     /// (`crate::picked`).
     fn card_before(&self, declared: &[Declared], picked: &crate::picked::Ranges, flown: bool) -> Option<CardPlan> {
         use std::sync::Arc;
+        let mut probe = crate::submit_probe::Span::new("card_setup");
         if !crate::shadow::cards() {
             return None;
         }
@@ -5658,6 +5659,7 @@ impl Host {
             picked.looked.iter().filter(|l| !declared.iter().any(|(s, _)| Arc::ptr_eq(s, &l.0))).collect();
         // With the relay: the order of the queue is held from here until
         // what is taken is on the queue, and the taking is numbered.
+        probe.next("queue_order");
         let mut order = relay().then(|| crate::phase2_prof::lock_mutex(crate::phase2_prof::lock::L_QUEUE_ORDER, &QUEUE_ORDER));
         let sent_as = match order.as_mut() {
             Some(order) => {
@@ -5667,6 +5669,7 @@ impl Host {
             None => 0,
         };
         let gathering = crate::timeline::span("copies in the card's memory: what changed");
+        probe.next("dirty");
         let mut dirty = crate::shadow::card_dirty(sent_as);
         gathering.end();
         if let Some(t0) = setup_start {
@@ -5675,8 +5678,10 @@ impl Host {
         if declared.is_empty() && dirty.is_empty() && looked.is_empty() {
             return None;
         }
+        probe.next("work_lock");
         let mut work = crate::phase2_prof::lock_mutex(crate::phase2_prof::lock::L_CARD_WORK, &CARD_WORK);
         let work = work.as_mut()?;
+        probe.next("make_before");
         // A copy whose shader writes are declared for the first time gets
         // its bytes from before, whole.
         let mut whole: Vec<Arc<crate::shadow::Shadow>> = Vec::new();
@@ -5695,6 +5700,7 @@ impl Host {
         // With the fetch on the copy queue: counted before anything of this
         // submission goes to the drawing queue, which waits here for a fetch
         // reading one of these copies ([`fetchguard`]).
+        probe.next("fetchguard");
         let writes = (relay() && relay_copy()).then(|| {
             let copies = declared.iter().map(|d| d.0.id()).chain(looked.iter().map(|l| l.0.id())).chain(dirty.iter().map(|d| d.0.id()));
             fetchguard::writing(&self.queue, copies.collect())
@@ -5704,6 +5710,7 @@ impl Host {
         let mut up = None;
         // The bytes as they are now, whatever later submissions put there.
         let taking = crate::timeline::span("copies in the card's memory: taken");
+        probe.next("send_take");
         let own = if send::own() {
             let _p2_st = crate::phase2_prof::span(crate::phase2_prof::t::CB_SEND_TAKE);
             send::take(self, &dirty)
@@ -5711,6 +5718,7 @@ impl Host {
             None
         };
         taking.end();
+        probe.next("card_record");
         if !dirty.is_empty() {
             let Some(sync) = work.sync.pop().or_else(|| self.make_prelude()) else {
                 fail(format_args!("no host list to bring host copies in the card's memory up to date"));
@@ -5912,6 +5920,7 @@ impl Host {
         work.taken = at;
         if plan.ranges.iter().any(|r| r.compared) {
             let _p2_cmp = crate::phase2_prof::span(crate::phase2_prof::t::CB_COMPARE);
+            probe.next("card_compare");
             let Some(check) = work.check.pop().or_else(|| self.make_prelude()) else {
                 fail(format_args!("no host list for the compare of host copies in the card's memory"));
             };
@@ -7077,6 +7086,7 @@ impl Host {
         sync_heaps: bool,
     ) -> Option<(std::sync::MutexGuard<'a, u64>, Sent)> {
         let _p2_sub_total = crate::phase2_prof::span(crate::phase2_prof::t::SUB_TOTAL);
+        let _submit = crate::submit_probe::Span::new("submit");
         crate::route_gate::submit_started();
         #[cfg(feature = "diagnostics")]
         let called = std::time::Instant::now();
@@ -7294,6 +7304,7 @@ impl Host {
         let air = line().written.clone();
         stage.next("submit: refreshes ahead of writes");
         {
+            let _front = crate::submit_probe::Span::new("front");
             let _p2_rf = crate::phase2_prof::span(crate::phase2_prof::t::SUB_REFRESH_FRONT);
             if refresh_front() {
                 batch.refresh_front(runs, &parts);
@@ -7351,6 +7362,7 @@ impl Host {
         #[cfg(feature = "diagnostics")]
         split.part(3);
         stage.next("submit: copies in the card's memory");
+        let mut copies = crate::submit_probe::Span::new("settle");
         // Copies in the card's memory: what changed on their CPU side goes
         // up ahead of the lists, and a compare of what the shaders may
         // write follows them in the same submission.
@@ -7363,6 +7375,7 @@ impl Host {
         }
         // What shaders may write through views they pick: last, so that no
         // refresh of this submission leaves it alone.
+        copies.next("declare");
         let (picked, declared) = {
             let _p2_dec = crate::phase2_prof::span(crate::phase2_prof::t::SUB_DECLARE);
             let mut picked = crate::picked::declare(runs);
@@ -7384,9 +7397,11 @@ impl Host {
             (picked, declared)
         };
         let card = {
+            copies.next("card_before");
             let _p2_cb = crate::phase2_prof::span(crate::phase2_prof::t::SUB_CARD_BEFORE);
             self.card_before(&declared, &picked, flown)
         };
+        copies.next("placed");
         // The sends are taken: from here on the references hold what the
         // copies in the lists put.
         for (shadow, at, bytes) in batch.placed.drain(..) {
@@ -7399,6 +7414,7 @@ impl Host {
         }
         #[cfg(feature = "diagnostics")]
         split.part(4);
+        drop(copies);
         stage.next("submit: waiting for the heaps' records");
         if let Some(heaps_synced) = heaps_synced {
             let _p2_hw = crate::phase2_prof::span(crate::phase2_prof::t::SUB_HEAPS_WAIT);
@@ -10222,6 +10238,7 @@ impl Batch {
             return;
         };
         let (shadow, from, to) = self.refreshes.swap_remove(at);
+        let _single = crate::submit_probe::Span::new("refresh_single");
         // The last entry took its place.
         if let Some(moved) = self.refreshes.get(at) {
             self.index.insert(std::sync::Arc::as_ptr(&moved.0) as usize, at);
@@ -10394,6 +10411,7 @@ impl Batch {
             FLUSHES[1].fetch_add(spans.len() as u64, Ordering::Relaxed);
         }
         let _flush = crate::timeline::span("refreshes of copies");
+        let _refresh = crate::submit_probe::Span::new("refresh_front");
         let started = std::time::Instant::now();
         let before = [0, 2].map(|i| PREPARING[i].load(Ordering::Relaxed));
         // Those known to copy nothing are said so here, unless they are very
@@ -10478,6 +10496,7 @@ impl Batch {
         let began = std::time::Instant::now();
         let started = std::time::Instant::now();
         let before = PREPARING[0].load(Ordering::Relaxed);
+        let _refresh = crate::submit_probe::Span::new("refresh_ahead");
         crate::shadow::wide_each(due.len(), move |i| {
             let (shadow, from, to) = &due[i];
             if !shadow.nothing_new(*from, *to - *from) {
@@ -10547,6 +10566,7 @@ impl Batch {
         #[cfg(feature = "diagnostics")]
         let (began, all) = (std::time::Instant::now(), self.refreshes.len());
         let _flush = crate::timeline::span("refreshes of copies");
+        let _refresh = crate::submit_probe::Span::new("refresh_flush");
         self.flush_all();
         #[cfg(feature = "diagnostics")]
         {
@@ -11234,6 +11254,7 @@ impl FramePacing {
 
     fn record(&mut self, presented: bool) {
         let now = std::time::Instant::now();
+        crate::submit_probe::anchor(now - self.started);
         let drawn = crate::draw::drawn();
         let draws = drawn.saturating_sub(self.last_drawn);
         self.last_drawn = drawn;
