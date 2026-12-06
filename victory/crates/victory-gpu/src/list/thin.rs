@@ -26,6 +26,10 @@
 //! right after. Objects named (pipelines, resources) must live until the list
 //! has run; a recording the title resets or releases without submitting it is
 //! not run any further.
+//!
+//! `VICTORY_THIN_EXTERNAL_PREFIX=1` translates a small, still private setup
+//! prefix at the existing synchronous external call boundary. Later commands
+//! still go through the workers. Explicit 0 observes eligibility.
 
 use super::*;
 use std::collections::VecDeque;
@@ -135,8 +139,7 @@ impl Front {
         if self.words.is_empty() {
             return;
         }
-        let fresh = held(&WORDS).pop().unwrap_or_else(|| Vec::with_capacity(CHUNK + 256));
-        let words = std::mem::replace(&mut self.words, fresh);
+        let words = take_words(&mut self.words);
         CHUNKS.fetch_add(1, Relaxed);
         let schedule = {
             let mut inner = held(&recording.inner);
@@ -177,6 +180,16 @@ static WORKER_DONE: Condvar = Condvar::new();
 struct WorkPermit(bool);
 
 impl WorkPermit {
+    /// At most one extra recording thread, counted if pressure rises.
+    fn external_prefix() -> Option<Self> {
+        let mut active = ACTIVE_WORKERS.try_lock().ok()?;
+        if *active != 0 || crate::host::recording_concurrency_cap() != usize::MAX {
+            return None;
+        }
+        *active += 1;
+        Some(WorkPermit(true))
+    }
+
     fn acquire() -> Self {
         let cap = crate::host::recording_concurrency_cap();
         if cap == usize::MAX {
@@ -339,17 +352,14 @@ impl Drop for Recording {
                 STATS[3].fetch_add(1, Relaxed);
                 super::close(inner.back as This);
             }
-            let limit = if crate::host::emergency_pressure() { 2 } else { BACKS_MOST };
-            let mut backs = held(&BACKS);
-            if backs.len() < limit {
-                backs.push(inner.back);
-            } else {
-                drop(backs);
-                // SAFETY: owned boxed `List`.
-                unsafe { drop(Box::from_raw(inner.back as *mut List)) };
-            }
+            give_back_list(inner.back);
         }
     }
+}
+
+fn take_words(words: &mut Vec<u64>) -> Vec<u64> {
+    let fresh = held(&WORDS).pop().unwrap_or_else(|| Vec::with_capacity(CHUNK + 256));
+    std::mem::replace(words, fresh)
 }
 
 fn give_back(streams: Vec<Vec<u64>>) {
@@ -359,6 +369,18 @@ fn give_back(streams: Vec<Vec<u64>>) {
             s.clear();
             words.push(s);
         }
+    }
+}
+
+fn give_back_list(back: usize) {
+    let limit = if crate::host::emergency_pressure() { 2 } else { BACKS_MOST };
+    let mut backs = held(&BACKS);
+    if backs.len() < limit {
+        backs.push(back);
+    } else {
+        drop(backs);
+        // SAFETY: owned boxed `List`.
+        unsafe { drop(Box::from_raw(back as *mut List)) };
     }
 }
 
@@ -432,6 +454,9 @@ pub(crate) fn line(frames: f64) {
         CHUNKS.swap(0, Relaxed) as f64 / frames,
         s[3]
     );
+    if !matches!(external_prefix_mode(), ExternalPrefixMode::Off) {
+        log_external_prefix();
+    }
 }
 
 #[inline]
@@ -455,15 +480,210 @@ pub(crate) fn for_external(this: This) -> Option<This> {
     if front.closed {
         return None;
     }
+    let enabled = external_prefix_mode().observe();
+    if let Some(enabled) = enabled {
+        let recording = front.recording.as_ref()?;
+        observe_external_prefix(recording, &mut front.words, enabled);
+    }
     front.hand_over();
     let recording = front.recording.as_ref()?;
     let mut inner = held(&recording.inner);
     if inner.scheduled {
+        let began = enabled.map(|enabled| (enabled, std::time::Instant::now()));
         inner.waiting_for_back = true;
         inner = recording.moved.wait_while(inner, |i| i.scheduled).unwrap_or_else(|e| e.into_inner());
         inner.waiting_for_back = false;
+        if let Some((enabled, began)) = began {
+            ExternalStat::Waits.add(enabled, 1);
+            ExternalStat::WaitUs.add(enabled, began.elapsed().as_micros() as u64);
+        }
     }
     (inner.back != 0).then_some(inner.back as This)
+}
+
+const EXTERNAL_PREFIX_SWITCH: &str = "VICTORY_THIN_EXTERNAL_PREFIX";
+const EXTERNAL_PREFIX_WORDS: usize = 512;
+const EXTERNAL_PREFIX_OPS: usize = 64;
+
+enum ExternalPrefixMode {
+    Off,
+    Observe,
+    On,
+    #[cfg(feature = "diagnostics")]
+    Phase(u32),
+}
+
+impl ExternalPrefixMode {
+    fn observe(&self) -> Option<bool> {
+        match self {
+            Self::Off => None,
+            Self::Observe => Some(false),
+            Self::On => Some(true),
+            #[cfg(feature = "diagnostics")]
+            Self::Phase(bit) => Some(crate::ab::on(*bit)),
+        }
+    }
+}
+
+fn external_prefix_mode() -> &'static ExternalPrefixMode {
+    static MODE: OnceLock<ExternalPrefixMode> = OnceLock::new();
+    MODE.get_or_init(|| {
+        #[cfg(feature = "diagnostics")]
+        if let Some(bit) = crate::ab::bit(EXTERNAL_PREFIX_SWITCH) {
+            return ExternalPrefixMode::Phase(bit);
+        }
+        match std::env::var(EXTERNAL_PREFIX_SWITCH).as_deref() {
+            Ok("0") => ExternalPrefixMode::Observe,
+            Ok("1") => ExternalPrefixMode::On,
+            _ => ExternalPrefixMode::Off,
+        }
+    })
+}
+
+#[repr(usize)]
+enum ExternalStat {
+    Calls,
+    NonPrivate,
+    TooLarge,
+    Unsupported,
+    Eligible,
+    EligibleWords,
+    EligibleOps,
+    NoPermit,
+    NoBack,
+    Inline,
+    InlineUs,
+    Waits,
+    WaitUs,
+}
+
+const EXTERNAL_STAT_COUNT: usize = ExternalStat::WaitUs as usize + 1;
+const EXTERNAL_OP_COUNT: usize = COPY_TEXTURE as usize + 1;
+static EXTERNAL_STATS: [[AtomicU64; EXTERNAL_STAT_COUNT]; 2] =
+    [const { [const { AtomicU64::new(0) }; EXTERNAL_STAT_COUNT] }; 2];
+static EXTERNAL_REJECTED_OPS: [[AtomicU64; EXTERNAL_OP_COUNT]; 2] =
+    [const { [const { AtomicU64::new(0) }; EXTERNAL_OP_COUNT] }; 2];
+
+impl ExternalStat {
+    fn add(self, enabled: bool, n: u64) {
+        EXTERNAL_STATS[usize::from(enabled)][self as usize].fetch_add(n, Relaxed);
+    }
+
+    fn take(self, enabled: bool) -> u64 {
+        EXTERNAL_STATS[usize::from(enabled)][self as usize].swap(0, Relaxed)
+    }
+}
+
+fn log_external_prefix() {
+    use ExternalStat::*;
+    for enabled in [false, true] {
+        let calls = Calls.take(enabled);
+        let waits = Waits.take(enabled);
+        if calls == 0 && waits == 0 {
+            continue;
+        }
+        let unsupported_ops: Vec<_> = EXTERNAL_REJECTED_OPS[usize::from(enabled)].iter().enumerate().filter_map(|(op, n)| {
+            let count = n.swap(0, Relaxed);
+            (count != 0).then_some((op, count))
+        }).collect();
+        tracing::info!(
+            enabled, calls, non_private = NonPrivate.take(enabled), too_large = TooLarge.take(enabled),
+            unsupported = Unsupported.take(enabled), ?unsupported_ops, eligible = Eligible.take(enabled),
+            eligible_words = EligibleWords.take(enabled), eligible_ops = EligibleOps.take(enabled),
+            no_permit = NoPermit.take(enabled), no_back = NoBack.take(enabled), inline = Inline.take(enabled),
+            inline_us = InlineUs.take(enabled), waits, wait_us = WaitUs.take(enabled),
+            "thin external prefix work since last report"
+        );
+    }
+}
+
+enum PrefixReject {
+    TooLarge,
+    NotSetup(u64),
+}
+
+/// Recognises only setup commands whose original decoder may safely run on
+/// the caller. A small encoded draw or dispatch can still be costly.
+fn external_setup(words: &[u64]) -> Result<usize, PrefixReject> {
+    if words.len() > EXTERNAL_PREFIX_WORDS {
+        return Err(PrefixReject::TooLarge);
+    }
+    if words.first() != Some(&(RESET | 1 << 16)) || words.len() < 2 {
+        return Err(PrefixReject::NotSetup(RESET));
+    }
+    let mut rest = &words[2..];
+    let mut ops = 1;
+    while let Some(&head) = rest.first() {
+        let op = head & 0xffff;
+        if !matches!(op, UPLOAD | BARRIER | BARRIER_GROUPS | VIEWPORTS | SCISSORS | BLEND_FACTOR
+            | HEAPS | COMPUTE_CONSTANTS | GRAPHICS_CONSTANTS | INDEX_BUFFER | VERTEX_BUFFERS | TARGETS)
+            && !plain_setup(op)
+        {
+            return Err(PrefixReject::NotSetup(op));
+        }
+        rest = rest.get(1 + (head >> 16) as usize..).ok_or(PrefixReject::NotSetup(op))?;
+        ops += 1;
+        if ops > EXTERNAL_PREFIX_OPS {
+            return Err(PrefixReject::TooLarge);
+        }
+    }
+    Ok(ops)
+}
+
+fn observe_external_prefix(recording: &Recording, words: &mut Vec<u64>, enabled: bool) {
+    use ExternalStat::*;
+    Calls.add(enabled, 1);
+    {
+        let inner = held(&recording.inner);
+        if inner.scheduled || inner.back != 0 || !inner.chunks.is_empty() {
+            NonPrivate.add(enabled, 1);
+            return;
+        }
+    }
+    let ops = match external_setup(words) {
+        Ok(ops) => ops,
+        Err(PrefixReject::TooLarge) => {
+            TooLarge.add(enabled, 1);
+            return;
+        }
+        Err(PrefixReject::NotSetup(op)) => {
+            Unsupported.add(enabled, 1);
+            if let Some(tally) = EXTERNAL_REJECTED_OPS[usize::from(enabled)].get(op as usize) {
+                tally.fetch_add(1, Relaxed);
+            }
+            return;
+        }
+    };
+    Eligible.add(enabled, 1);
+    EligibleWords.add(enabled, words.len() as u64);
+    EligibleOps.add(enabled, ops as u64);
+    if !enabled {
+        return;
+    }
+    let Some(_permit) = WorkPermit::external_prefix() else {
+        NoPermit.add(enabled, 1);
+        return;
+    };
+    let began = std::time::Instant::now();
+    let back = back_list(recording.kind);
+    reset_back(back, words[1] as This);
+    if super::host_list(back).is_none() {
+        give_back_list(back as usize);
+        NoBack.add(enabled, 1);
+        return;
+    }
+
+    // Only the title can publish work for this open recording. None was
+    // published above, and the external callback returns before more title
+    // commands arrive. Decode on the same back list the worker will use.
+    let packet = take_words(words);
+    let translated = translate(back, &packet[2..], || false);
+    debug_assert_eq!(translated, ((ops - 1) as u64, false));
+    let mut inner = held(&recording.inner);
+    inner.back = back as usize;
+    inner.kept.push(packet);
+    Inline.add(enabled, 1);
+    InlineUs.add(enabled, began.elapsed().as_micros() as u64);
 }
 
 /// An argument as a word.
@@ -547,6 +767,19 @@ plain! {
     WAIT_VALUE wait_value = super::wait_value, (address: u64, comparison: u32, reference: u64);
     WAIT_VALUE64 wait_value64 = super::wait_value64, (address: u64, comparison: u32, reference: u64);
     SYNC sync = super::sync, (flags: u32, control: u32, address: u64, size: u64);
+}
+
+fn plain_setup(op: u64) -> bool {
+    op == Plain::TOPOLOGY as u64
+        || op == Plain::STENCIL_REF as u64
+        || op == Plain::DEPTH_BOUNDS as u64
+        || op == Plain::COMPUTE_TABLE as u64
+        || op == Plain::GRAPHICS_TABLE as u64
+        || op == Plain::COMPUTE_CONSTANT as u64
+        || op == Plain::GRAPHICS_CONSTANT as u64
+        || op == Plain::COMPUTE_VIEW as u64
+        || op == Plain::GRAPHICS_VIEW as u64
+        || op == Plain::SET_PIPELINE as u64
 }
 
 const fn after(n: u64) -> u64 {
@@ -780,6 +1013,12 @@ extern "system" fn copy_texture_region_x(
 
 /// Makes the calls of a stream on `list`: how many, and whether the last one
 /// closed it. Once `left` says so only what must not be lost is done.
+fn reset_back(list: This, pipeline: This) {
+    // The thin translator only tests that the allocator is non-null.
+    let allocator: This = std::ptr::NonNull::<u64>::dangling().as_ptr().cast_const().cast();
+    super::reset(list, allocator, pipeline);
+}
+
 fn translate(list: This, stream: &[u64], left: impl Fn() -> bool) -> (u64, bool) {
     let (mut i, mut calls, mut closed) = (0, 0, false);
     let mut skip = left();
@@ -807,11 +1046,7 @@ fn translate(list: This, stream: &[u64], left: impl Fn() -> bool) -> (u64, bool)
         }
         let n = w.first().map_or(0, |&n| n as usize);
         match op {
-            RESET => {
-                // (Only whether there is an allocator is looked at.)
-                let allocator: This = std::ptr::NonNull::<u64>::dangling().as_ptr().cast_const().cast();
-                super::reset(list, allocator, w[0] as This);
-            }
+            RESET => reset_back(list, w[0] as This),
             CLOSE => {
                 super::close(list);
                 closed = true;
@@ -961,6 +1196,21 @@ mod tests {
 
     /// Every method of the tables that records is written down too: what is
     /// left in both tables alike records nothing.
+    #[test]
+    fn external_prefix_accepts_setup_and_rejects_small_dispatches() {
+        let mut words = vec![RESET | 1 << 16, 0, Plain::TOPOLOGY as u64 | 1 << 16, 4];
+        assert!(matches!(external_setup(&words), Ok(2)));
+        let dispatch = Plain::DISPATCH as u64;
+        words.extend([dispatch | 3 << 16, 1, 1, 1]);
+        assert!(matches!(external_setup(&words), Err(PrefixReject::NotSetup(op)) if op == dispatch));
+        words.truncate(4);
+        words.push(BARRIER | 5 << 16);
+        assert!(matches!(external_setup(&words), Err(PrefixReject::NotSetup(BARRIER))));
+        words.pop();
+        words.extend(std::iter::repeat_n([Plain::STENCIL_REF as u64 | 1 << 16, 1], EXTERNAL_PREFIX_OPS).flatten());
+        assert!(matches!(external_setup(&words), Err(PrefixReject::TooLarge)));
+    }
+
     #[test]
     fn every_recording_method_is_written_down() {
         const NOTHING: [usize; 16] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 28, 29, 33, 34, 73, 99, 124];
