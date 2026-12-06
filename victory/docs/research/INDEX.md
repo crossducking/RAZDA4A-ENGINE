@@ -1,9 +1,5 @@
-# Research index
+# Victory research index
 
-| Question | Read first |
-|---|---|
-| Current hardware, baseline, verdict and next experiment | `docs/PERF_STATE.md` in the active experiment branch, when present |
-| What a capture or pass can establish | [Replay notes](../replay.md) |
-| What evidence belongs outside Git | [Asset policy](../asset-policy.md) |
+For Engine R use the [current status](../../../STATUS.md), [evidence inventory](../../../research/inventory.md) and [experiment register](../../../research/experiments.md). The [branch notes](../PERF_STATE.md) describe historical measurements. They can predate later tests using the same executable.
 
-Add one row per research summary with its question and path. Link the exact page, event or artifact from the summary. Keep the current performance verdict in the experiment branch’s state file.
+[Replay notes](../replay.md) explain the limits of a capture. The [asset policy](../asset-policy.md) defines what must stay outside Git.

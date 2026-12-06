@@ -1,0 +1,6 @@
+# Local analysis output and caches
+/.agent_tmp/
+/<PRIVATE_ARCHIVE_ROOT>/
+__pycache__/
+*.pyc
+/tools/.venv/

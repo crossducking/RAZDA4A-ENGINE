@@ -1,11 +1,11 @@
-# Working in RAZDA4A XEN
+# Victory в составе Engine R
 
-- Develop against `origin/dev`. Run `git status --short --branch`, `git worktree list` and `git fetch origin dev`. Reuse the assigned checkout for its branch. For independent work, create a linked checkout from the agreed baseline. Preserve other chats’ changes and the history of divergent feature branches.
-- Start with [the research index](docs/research/INDEX.md) and the current branch’s performance state, when present. Record the measured before/after, verdict, affected paths and evidence in `docs/PERF_STATE.md` after closing each performance hypothesis.
-- Put bulky command output in `.agent_tmp/`. Summarize it with a script or a bounded query. Limit stdout to 80 lines per command. Read research summaries before extracting individual pages or relevant spans from PDFs and chat archives. Scripts handle counts and hashes. A low-cost read-only agent can classify files when delegation is authorized.
-- Keep captures, compiled shaders, game data and private machine paths outside Git. Follow [asset policy](docs/asset-policy.md) and [documentation and release rules](docs/README-RULES.md). Publishing to `main`, changing CI or Cargo manifests/lockfile, and destructive operations require owner approval.
-- Share `CARGO_TARGET_DIR` on the test host. Run builds after the runtime exits. Before committing, run `cargo test --offline --locked -p xtask` and `cargo xtask policy`. Run affected crate tests for source changes. Use the MSVC target for Windows builds. Commit as `RAZDA4A XEN <crossducking@users.noreply.github.com>`.
-- Compare identical routes, settings, cache state and repeats. Record native frame intervals (FG off), p50/p99, sample count, errors/OOMs and capture overhead. Report generated/displayed frames separately. Record missing samples or an interrupted run explicitly.
+Сначала прочти [правила Engine R](../AGENTS.md) и [статус](../STATUS.md). Исторические инструкции Wave про `origin/dev`, выбор сборки и следующий опыт не управляют этой рабочей копией. Методика находится в [протоколе](../benchmarks/README.md). Результат передай ведущему для [общего журнала](../research/experiments.md).
+
+- Keep captures, compiled shaders, game data and private machine paths outside Git. Follow the [asset policy](docs/asset-policy.md). The [release rules](docs/README-RULES.md) apply to upstream release documentation. Publishing to main, changing CI or Cargo manifests/lockfile, and destructive operations require owner approval.
+- Share `CARGO_TARGET_DIR` on the test host. Run builds after the runtime exits. Before committing, run `cargo test --offline --locked -p xtask` and `cargo xtask policy` from this directory. Run affected crate tests for source changes. Use the MSVC target for Windows builds. Commit as `RAZDA4A XEN <crossducking@users.noreply.github.com>`.
+- Limit stdout to 80 lines per command. Prefer a bounded query and local processing. Keep large data outside Git.
+- The procedure below applies only after the stand is explicitly available. On stand 2 the shared lock must resolve outside drive E, including all reparse points. Never use a fallback lock that differs from the one used by the existing operator or runner.
 
 ## Exclusive use of the Windows GPU stand
 

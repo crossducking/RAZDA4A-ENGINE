@@ -1,4 +1,4 @@
-# Testing handoff
+# Historical Wave testing handoff · [current Engine R protocol](../../benchmarks/README.md)
 
 One procedure for a tester agent on **Windows 10**, MSVC, an AMD RDNA GPU. Power may be out; do not invent results. If the session dies, resume from the checkpoint section at the bottom.
 
