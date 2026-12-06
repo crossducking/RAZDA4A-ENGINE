@@ -1808,6 +1808,31 @@ pub(crate) fn warp_adapter() -> windows::core::Result<IDXGIAdapter> {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn deferred_upload_retries_only_its_own_marks() {
+        let resource = 0x10000;
+        let level = crate::texture::upload_key(resource, 0);
+        let other = crate::texture::upload_key(resource, 3);
+        let mut list = super::Deferred::default();
+        assert!(list.textures.insert(level));
+        let new_resource = list.textures.insert(resource);
+        crate::residency::note_staging_deferred();
+        list.retry_texture(level, new_resource.then_some(resource));
+        assert!(crate::residency::take_staging_deferred());
+        assert!(!list.textures.contains(&resource));
+        assert!(list.textures.insert(level));
+
+        // An earlier upload of another mip (or a copy) owns the resource mark.
+        assert!(list.textures.insert(resource));
+        assert!(list.textures.insert(other));
+        let new_resource = list.textures.insert(resource);
+        list.retry_texture(level, new_resource.then_some(resource));
+        assert!(list.textures.contains(&resource));
+        assert!(list.textures.contains(&other));
+        assert!(list.textures.insert(level));
+        assert!(!list.textures.insert(level));
+    }
+
+    #[test]
     fn a_list_reset_and_left_open_resets_again() {
         let Some(host) = super::host() else { return };
         let list = host.new_list().unwrap();
@@ -3435,6 +3460,13 @@ struct Deferred {
 }
 
 impl Deferred {
+    fn retry_texture(&mut self, level: usize, new_resource: Option<usize>) {
+        self.textures.remove(&level);
+        if let Some(key) = new_resource {
+            self.textures.remove(&key);
+        }
+    }
+
     /// Holds `buffer` (`size` bytes of upload memory) until the list is
     /// reset.
     fn hold_upload(&mut self, buffer: ID3D12Resource, size: u64) {
@@ -9305,6 +9337,11 @@ impl HostList {
     /// about `key` (a texture to bring up to date).
     pub(crate) fn first_use(&self, key: usize) -> bool {
         self.deferred().textures.insert(key)
+    }
+
+    /// Undo only the first-use marks of an upload deferred before recording.
+    pub(crate) fn retry_texture(&self, level: usize, new_resource: Option<usize>) {
+        self.deferred().retry_texture(level, new_resource);
     }
 
     /// Whether `key` was asked about ([`HostList::first_use`]) since the

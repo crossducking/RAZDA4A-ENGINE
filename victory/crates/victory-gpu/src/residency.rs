@@ -56,6 +56,25 @@ pub(crate) fn take_staging_deferred() -> bool {
     STAGING_DEFERRED.replace(false)
 }
 
+pub(crate) enum StagingAction {
+    Ready,
+    Skip,
+    Stop,
+}
+
+/// A smaller slot can still fit in a committed block. A required bake or
+/// global pressure stops the pass. Always consume this slot's deferral.
+pub(crate) fn staging_action(required: bool, refused: bool, can_grow: impl FnOnce() -> bool) -> StagingAction {
+    let deferred = take_staging_deferred();
+    if refused || (deferred && (required || !can_grow())) {
+        StagingAction::Stop
+    } else if deferred {
+        StagingAction::Skip
+    } else {
+        StagingAction::Ready
+    }
+}
+
 pub(crate) fn upload_refused() -> bool {
     crate::host::coarse_ms() < RETRY_UPLOAD_AT.load(Ordering::Relaxed)
 }

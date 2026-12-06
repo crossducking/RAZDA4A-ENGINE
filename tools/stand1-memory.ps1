@@ -33,6 +33,18 @@ $suites = [ordered]@{
         'host::send::tests::kept_is_as_before_unless_asked'
         'host::send::tests::single_scan_preserves_upload_layout'
         'host::upq::tests::a_buffer_is_made_only_when_the_one_we_have_is_too_small'
+        'pool::tests::staging_policy_survives_the_growth_cooldown'
+        'pool::tests::staging_cooldown_allows_reuse_and_required_uploads'
+        'pool::tests::ordinary_growth_failure_does_not_defer_staging'
+        'pool::tests::a_deferred_large_upload_leaves_room_for_the_next_slot'
+        'texture::title_memory_tests::only_picked_uploads_publish_a_transient_failure'
+        'pool::tests::budget_tick_reclaims_idle_blocks_without_reusing_live_or_resting_pieces'
+        'pool::tests::pieces_never_overlap_and_rest_before_they_are_used_again'
+        'host::tests::deferred_upload_retries_only_its_own_marks'
+        'texture::detile_retry::unchanged_input_retries_a_failed_detile_then_skips_a_completed_one'
+        'texture::detile_retry::a_partial_replacement_cannot_skip_restoring_the_last_complete_input'
+        'texture::detile_retry::keeps_staging_intact_when_a_later_mip_is_short'
+        'texture::detile_retry::failed_watched_conversion_preserves_the_pending_upload_for_a_retry'
     )
     'victory-hle' = @(
         'modules::xmem::tests::physical_pages_map_alias_and_unmap'

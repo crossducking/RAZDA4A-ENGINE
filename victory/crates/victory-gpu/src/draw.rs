@@ -3615,11 +3615,20 @@ impl State {
             }
             // A staging buffer refused or put off (`crate::residency`) leaves
             // the slot due: marking it served would lose its only retry.
-            if ahead.is_none()
-                && (crate::residency::take_staging_deferred() || crate::residency::upload_refused())
-            {
-                served = false;
-                break;
+            if ahead.is_none() {
+                use crate::residency::{StagingAction, allow_staging_growth, staging_action, upload_refused};
+                match staging_action(required || baking, upload_refused(), || allow_staging_growth(false)) {
+                    StagingAction::Ready => {}
+                    StagingAction::Skip => {
+                        // The next slot may fit. The loop checks both budgets again.
+                        served = false;
+                        continue;
+                    }
+                    StagingAction::Stop => {
+                        served = false;
+                        break;
+                    }
+                }
             }
             if let Some((since, waited, away)) = host.texture_slot_since(index) {
                 use crate::texlate::{Kind, note};

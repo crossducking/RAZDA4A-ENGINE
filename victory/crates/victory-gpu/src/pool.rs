@@ -145,6 +145,10 @@ impl Ripe {
         Ripe { started, finished, ahead: ahead().min(SPARES.load(Ordering::Relaxed)) }
     }
 
+    fn accepts(self, len: u64) -> bool {
+        len > 0 && len <= if self.ahead > 0 { BLOCK } else { BLOCK / 2 }
+    }
+
     fn is<B>(self, block: &Block<B>) -> bool {
         self.ahead == 0 || block.made <= self.finished
     }
@@ -255,6 +259,8 @@ struct Pool<B> {
     /// No new block is asked for before this time after one was refused
     /// ([`Pool::grow`]).
     retry_growth_at: u64,
+    /// Only the staging pool can decline growth to defer speculative work.
+    staging_deferred: bool,
     rest: u64,
 }
 
@@ -264,7 +270,7 @@ impl<B: Clone> Pool<B> {
     }
 
     const fn with_rest(most: usize, rest: u64) -> Pool<B> {
-        Pool { blocks: Vec::new(), resting: VecDeque::new(), unavailable: 0, spare: 0, most, retry_growth_at: 0, rest }
+        Pool { blocks: Vec::new(), resting: VecDeque::new(), unavailable: 0, spare: 0, most, retry_growth_at: 0, staging_deferred: false, rest }
     }
 
     /// A piece of `len` bytes and the memory it lies in, and whether that
@@ -285,7 +291,7 @@ impl<B: Clone> Pool<B> {
     ) -> Option<(Piece, B, bool)> {
         // With blocks made ahead, what would be an allocation of its own (and
         // new when the card first reads it) lies in one of those too.
-        if len == 0 || len > if ripe.ahead > 0 { BLOCK } else { BLOCK / 2 } {
+        if !ripe.accepts(len) {
             return None;
         }
         self.rested(now);
@@ -510,6 +516,35 @@ fn staging_nonlocal_cap_bytes(shared_budget: u64) -> u64 {
 /// Number of `STAGING` blocks currently allocated in `NON_LOCAL` (system) memory.
 static STAGING_NONLOCAL: AtomicUsize = AtomicUsize::new(0);
 
+enum StagingFailure {
+    Policy,
+    Allocation,
+}
+
+impl<B: Clone> Pool<B> {
+    /// A policy refusal must also reach the next speculative caller when
+    /// grow skips make during its backoff. Existing pieces are still usable.
+    fn take_staging(
+        &mut self,
+        bytes: u64,
+        now: u64,
+        mut make: impl FnMut(bool) -> Result<B, StagingFailure>,
+    ) -> Option<(Piece, B, bool)> {
+        let speculative = || crate::texture::PICKING.get().is_some() && !crate::texture::BAKING.get();
+        let mut deferred = self.staging_deferred && now < self.retry_growth_at;
+        let piece = self.take(bytes, 512, now, || {
+            let made = make(speculative());
+            deferred = matches!(made, Err(StagingFailure::Policy));
+            made.ok()
+        });
+        self.staging_deferred = deferred;
+        if piece.is_none() && deferred && Ripe::ALL.accepts(bytes) && speculative() {
+            crate::residency::note_staging_deferred();
+        }
+        piece
+    }
+}
+
 pub(crate) fn staging(host: &crate::host::Host, bytes: u64) -> Option<(StagingPiece, ID3D12Resource, u64, *mut u8)> {
     if !on() {
         return None;
@@ -518,13 +553,11 @@ pub(crate) fn staging(host: &crate::host::Host, bytes: u64) -> Option<(StagingPi
     let bytes = bytes.next_multiple_of(512);
     let mut pool = lock(&STAGING);
     let current_blocks = pool.blocks() as u64;
-    let (piece, memory, again) = pool.take(bytes, 512, now(), || {
+    let (piece, memory, again) = pool.take_staging(bytes, now(), |speculative| {
         // (`VICTORY_RESIDENCY=1`: no new block for a texture picked by index
         // while commit is short; those a draw samples now still get one.)
-        let speculative = crate::texture::PICKING.get().is_some() && !crate::texture::BAKING.get();
         if speculative && !crate::residency::allow_staging_growth(false) {
-            crate::residency::note_staging_deferred();
-            return None;
+            return Err(StagingFailure::Policy);
         }
         let vmem = host.video_memory();
         // `VICTORY_STAGING_BAR=1`: the block in the card's memory the CPU maps
@@ -537,7 +570,7 @@ pub(crate) fn staging(host: &crate::host::Host, bytes: u64) -> Option<(StagingPi
             });
         if let Some((buffer, data)) = on_card.then(|| host.mapped_card_buffer(BLOCK, false)).flatten() {
             crate::host::name(&buffer, || "staging of textures (a BAR block)".into());
-            return Some(Upload(buffer, data));
+            return Ok(Upload(buffer, data));
         }
         // Falling back to NON_LOCAL (system GPU memory): enforce ring cap and
         // shared-segment headroom for speculative bindless textures so we never
@@ -547,14 +580,13 @@ pub(crate) fn staging(host: &crate::host::Host, bytes: u64) -> Option<(StagingPi
             let at_ring_cap = (current_blocks + 1) * BLOCK > cap;
             let over_shared = s_budget > 0 && u128::from(s_used + BLOCK) * 100 >= u128::from(s_budget) * 72;
             if at_ring_cap || over_shared {
-                crate::residency::note_staging_deferred();
-                return None;
+                return Err(StagingFailure::Policy);
             }
         }
-        let (buffer, data) = host.upload_buffer(BLOCK)?;
+        let (buffer, data) = host.upload_buffer(BLOCK).ok_or(StagingFailure::Allocation)?;
         STAGING_NONLOCAL.fetch_add(1, Ordering::Relaxed);
         crate::host::name(&buffer, || "staging of textures (a block)".into());
-        Some(Upload(buffer, data))
+        Ok(Upload(buffer, data))
     })?;
     drop(pool);
     let owned = StagingPiece(piece);
@@ -953,6 +985,111 @@ mod tests {
         }
         assert_eq!(calls.get(), 1);
         assert!(pool.take(24080, 512, 1012, || Some(1)).is_some());
+    }
+
+    fn full_staging_pool() -> (Pool<u32>, Piece) {
+        let mut pool = Pool::with_rest(STAGING_KEPT, STAGING_REST);
+        let mut fill = || pool.take_staging(BLOCK / 2, 0, |_| Ok(1)).unwrap().0;
+        let first = fill();
+        for _ in 1..6 {
+            fill();
+        }
+        assert_eq!(pool.blocks(), 3);
+        (pool, first)
+    }
+
+    #[test]
+    fn staging_policy_survives_the_growth_cooldown() {
+        let (mut pool, _) = full_staging_pool();
+        let picking = crate::texture::PICKING.replace(Some(0));
+        let size = 1 << 20;
+        assert!(pool.take_staging(size, 10, |speculative| {
+            assert!(speculative);
+            Err(StagingFailure::Policy)
+        }).is_none());
+        assert!(crate::residency::take_staging_deferred());
+        for now in [11, 509] {
+            assert!(pool.take_staging(size, now, |_| unreachable!()).is_none());
+            assert!(crate::residency::take_staging_deferred());
+        }
+        assert!(pool.take_staging(size, 510, |_| Ok(2)).is_some());
+        assert!(!crate::residency::take_staging_deferred());
+        crate::texture::PICKING.set(picking);
+    }
+
+    #[test]
+    fn staging_cooldown_allows_reuse_and_required_uploads() {
+        let (mut pool, piece) = full_staging_pool();
+        let picking = crate::texture::PICKING.replace(Some(0));
+        let size = 1 << 20;
+        assert!(pool.take_staging(size, 0, |_| Err(StagingFailure::Policy)).is_none());
+        assert!(crate::residency::take_staging_deferred());
+        for bytes in [0, BLOCK / 2 + 512] {
+            assert!(pool.take_staging(bytes, 1, |_| unreachable!()).is_none());
+            assert!(!crate::residency::take_staging_deferred());
+        }
+        for (pick, bake) in [(None, false), (Some(0), true)] {
+            crate::texture::PICKING.set(pick);
+            crate::texture::BAKING.set(bake);
+            // No deferral: the caller may use its own upload buffer.
+            assert!(pool.take_staging(size, 2, |_| unreachable!()).is_none());
+            assert!(!crate::residency::take_staging_deferred());
+        }
+        crate::texture::BAKING.set(false);
+        pool.give(piece, 3);
+        assert!(pool.take_staging(size, 3 + STAGING_REST - 1, |_| unreachable!()).is_none());
+        assert!(crate::residency::take_staging_deferred());
+        let reused = pool.take_staging(size, 3 + STAGING_REST, |_| unreachable!()).unwrap();
+        assert_eq!(reused.0.block, piece.block);
+        assert!(!crate::residency::take_staging_deferred());
+        crate::texture::PICKING.set(picking);
+    }
+
+    #[test]
+    fn a_deferred_large_upload_leaves_room_for_the_next_slot() {
+        use crate::residency::{StagingAction, staging_action};
+
+        let picking = crate::texture::PICKING.replace(Some(0));
+        for (required, refused, commit, second) in [
+            (false, false, true, true),
+            (true, false, true, false),
+            (false, true, true, false),
+            (false, false, false, false),
+        ] {
+            let (mut pool, piece) = full_staging_pool();
+            pool.give(piece, 0);
+            let now = STAGING_REST;
+            pool.take_staging(24 << 20, now, |_| unreachable!()).unwrap();
+            assert_eq!(pool.reusable_bytes(now), 8 << 20);
+            let mut done = [false; 2];
+            for (i, size) in [16 << 20, 1 << 20].into_iter().enumerate() {
+                let result = pool.take_staging(size, now, |_| Err(StagingFailure::Policy));
+                match staging_action(required, refused, || commit) {
+                    StagingAction::Skip => continue,
+                    StagingAction::Stop => break,
+                    StagingAction::Ready => {
+                        assert!(result.is_some());
+                        done[i] = true;
+                    }
+                }
+            }
+            assert_eq!(done, [false, second]);
+            assert!(!crate::residency::take_staging_deferred());
+        }
+        crate::texture::PICKING.set(picking);
+    }
+
+    #[test]
+    fn ordinary_growth_failure_does_not_defer_staging() {
+        let mut pool: Pool<u32> = Pool::new(2);
+        let picking = crate::texture::PICKING.replace(Some(0));
+        assert!(pool.take_staging(512, 0, |_| Err(StagingFailure::Policy)).is_none());
+        assert!(crate::residency::take_staging_deferred());
+        assert!(pool.take_staging(512, 500, |_| Err(StagingFailure::Allocation)).is_none());
+        assert!(!crate::residency::take_staging_deferred());
+        assert!(pool.take_staging(512, 501, |_| unreachable!()).is_none());
+        assert!(!crate::residency::take_staging_deferred());
+        crate::texture::PICKING.set(picking);
     }
 
     #[test]

@@ -820,6 +820,11 @@ pub(crate) fn digest(bytes: &[u8]) -> Digest {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Digest(pub(crate) u128);
 
+/// Per-list key for the first mip in an upload.
+pub(crate) fn upload_key(resource: usize, first: u32) -> usize {
+    1 << 63 | resource << 4 | first as usize & 15
+}
+
 /// [`upload`] of the levels from `first` on, the ones a view shows: of a
 /// texture the title placed there may be no memory of the larger ones, and
 /// what lies there is another texture's. (After victory-amd 4436f8f1.)
@@ -827,7 +832,8 @@ pub(crate) fn upload_from(list: &HostList, resource: This, first: u32) {
     let first = if crate::resource::held_only() { first } else { 0 };
     // Once a list for each first level; check per-list bitset before touching
     // any global lock so 5 `victory-list-*` threads do not contend here.
-    if !list.first_use(1 << 63 | (resource as usize) << 4 | first as usize & 15) {
+    let level = upload_key(resource as usize, first);
+    if !list.first_use(level) {
         return;
     }
     // shortcut: a texture the host copied into keeps the host's contents
@@ -835,15 +841,24 @@ pub(crate) fn upload_from(list: &HostList, resource: This, first: u32) {
     if host_wrote(resource as usize) {
         return;
     }
-    if !list.first_use(resource as usize) && staged_from(resource) <= first {
+    let new_resource = list.first_use(resource as usize);
+    if !new_resource && staged_from(resource) <= first {
         return;
     }
     let Some(copy) = crate::resource::host_copy(resource) else {
         return;
     };
     ahead::listed(&copy);
-    let Some(staging) = staging(resource, &copy, first) else {
-        return;
+    let staging = match try_staging(resource, &copy, first) {
+        Ok(staging) => staging,
+        Err(error) => {
+            if error.retry() {
+                // A later draw or copy on this list may need the same mip now.
+                // Preserve a resource mark made by another mip or a host copy.
+                list.retry_texture(level, new_resource.then_some(resource as usize));
+            }
+            return;
+        }
     };
     use std::sync::atomic::Ordering::Relaxed;
     let picking = PICKING.get();
@@ -1943,6 +1958,33 @@ pub(crate) fn mapped_bytes(at: *const u8, len: usize) -> u64 {
 
 /// The staging state of a title texture, made on first use.
 fn staging(resource: This, copy: &crate::resource::HostTexture, first: u32) -> Option<Arc<Staging>> {
+    try_staging(resource, copy, first).ok()
+}
+
+enum StageError {
+    Unavailable,
+    Deferred,
+}
+
+impl StageError {
+    fn allocation(refused: bool) -> Self {
+        if refused { Self::Deferred } else { Self::Unavailable }
+    }
+
+    /// Only a picked slot has a consumer for the thread-local flag. An
+    /// ordinary draw or copy can retry on this list without setting it.
+    fn retry(self) -> bool {
+        if matches!(self, Self::Unavailable) {
+            return false;
+        }
+        if PICKING.get().is_some() {
+            crate::residency::note_staging_deferred();
+        }
+        true
+    }
+}
+
+fn try_staging(resource: This, copy: &crate::resource::HostTexture, first: u32) -> Result<Arc<Staging>, StageError> {
     let texture = &copy.texture;
     // Asked before the table is locked: the sweep lets go of a staging
     // buffer with its texture's host side locked, in that order.
@@ -1953,22 +1995,22 @@ fn staging(resource: This, copy: &crate::resource::HostTexture, first: u32) -> O
         && s.first <= first.max(copy.base)
         && s.serial == copy.serial
     {
-        return Some(s.clone());
+        return Ok(s.clone());
     }
-    let (memory, desc) = crate::resource::texture_memory(resource)?;
+    let (memory, desc) = crate::resource::texture_memory(resource).ok_or(StageError::Unavailable)?;
     let Some(layout) = crate::resource::texture_layout(&desc).map(|t| t.planes[0].layout.clone())
     else {
         once!(
             ?desc,
             "texture contents without a console layout not uploaded"
         );
-        return None;
+        return Err(StageError::Unavailable);
     };
     if layout.desc.swizzle.xor() {
         once!(?desc, "texture contents in an XOR mode not uploaded");
-        return None;
+        return Err(StageError::Unavailable);
     }
-    let host = host()?;
+    let host = host().ok_or(StageError::Unavailable)?;
     // SAFETY: a live resource.
     let d = unsafe { texture.GetDesc() };
     let level0 = copy.base;
@@ -2003,7 +2045,7 @@ fn staging(resource: This, copy: &crate::resource::HostTexture, first: u32) -> O
             // for a texture picked by index while staging/shared memory is tight;
             // it stays due and retries on the next frame.)
             let speculative = PICKING.get().is_some() && !BAKING.get();
-            let deferred = crate::residency::take_staging_deferred();
+            let deferred = crate::residency::take_staging_deferred() && speculative;
             let over_shared = speculative
                 && host.video_memory().is_some_and(|[_, _, s_budget, s_used]| {
                     s_budget > 0 && u128::from(s_used + total) * 100 >= u128::from(s_budget) * 75
@@ -2013,10 +2055,11 @@ fn staging(resource: This, copy: &crate::resource::HostTexture, first: u32) -> O
                 || crate::residency::upload_refused()
                 || (speculative && !crate::residency::allow_staging_growth(false))
             {
-                crate::residency::note_staging_deferred();
-                return None;
+                return Err(StageError::Deferred);
             }
-            let (buffer, data) = host.upload_buffer(total)?;
+            // This allocation itself may have started the OOM backoff.
+            let (buffer, data) = host.upload_buffer(total)
+                .ok_or_else(|| StageError::allocation(crate::residency::upload_refused()))?;
             crate::host::name(&buffer, || {
                 format!(
                     "staging of {resource:?} {}x{}x{} f{}",
@@ -2058,12 +2101,29 @@ fn staging(resource: This, copy: &crate::resource::HostTexture, first: u32) -> O
         waiting: std::sync::atomic::AtomicU64::new(0),
     });
     map.insert(resource as usize, s.clone());
-    Some(s)
+    Ok(s)
 }
 
 #[cfg(test)]
 mod title_memory_tests {
     use super::with_title;
+
+    #[test]
+    fn only_picked_uploads_publish_a_transient_failure() {
+        use super::{PICKING, StageError};
+        use crate::residency::take_staging_deferred;
+
+        let picking = PICKING.replace(None);
+        assert!(StageError::allocation(true).retry());
+        assert!(!take_staging_deferred());
+        PICKING.set(Some(0));
+        assert!(!StageError::allocation(false).retry());
+        assert!(!take_staging_deferred());
+        assert!(StageError::allocation(true).retry());
+        assert!(take_staging_deferred());
+        assert!(!take_staging_deferred());
+        PICKING.set(picking);
+    }
 
     /// No override leaves free memory's time as it was; one under 2 s is 2 s.
     #[test]
