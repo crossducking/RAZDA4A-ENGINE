@@ -76,12 +76,14 @@ pub(super) trait Work: Send {
     fn folded(&self) -> bool {
         false
     }
-    fn unfold(self) -> Vec<Self>
+    fn unfold(self, _number: u64) -> Vec<Self>
     where
         Self: Sized,
     {
         vec![self]
     }
+    #[cfg(feature = "diagnostics")]
+    fn trace_enqueue(&self, _number: u64) {}
     /// Waits until a folded one is free to go.
     fn settle(_: &Self::Ask) {}
     /// Takes `next`, what its queue was given behind it, along to be done with
@@ -203,6 +205,8 @@ impl<W: Work> Lane<W> {
         state.runs += usize::from(what.runs());
         let number = state.next;
         state.next += 1;
+        #[cfg(feature = "diagnostics")]
+        what.trace_enqueue(number);
         state.items.push_back(Entry { number, queue, what, mark });
     }
 
@@ -459,7 +463,7 @@ impl<W: Work> Lane<W> {
         if entry.what.folded() {
             let (number, queue, old_runs, mark) =
                 (entry.number, entry.queue, usize::from(entry.what.runs()), entry.mark);
-            let mut parts = entry.what.unfold();
+            let mut parts = entry.what.unfold(number);
             let new_runs = parts.iter().filter(|p| p.runs()).count();
             if parts.len() == 1 && !parts[0].folded() && parts[0].ask().is_none() {
                 let what = parts.pop().unwrap();
@@ -515,7 +519,7 @@ impl<W: Work> Lane<W> {
                 if free {
                     let (number, queue, old_runs, nmark) =
                         (next.number, next.queue, usize::from(next.what.runs()), next.mark);
-                    let parts = next.what.unfold();
+                    let parts = next.what.unfold(number);
                     let new_runs = parts.iter().filter(|p| p.runs()).count();
                     let mut state = self.lock();
                     state.runs = state.runs - old_runs + new_runs;
@@ -617,12 +621,41 @@ impl Work for Job {
         matches!(self, Job::Lists(..))
     }
 
-    fn unfold(self) -> Vec<Self> {
+    #[cfg(feature = "diagnostics")]
+    fn trace_enqueue(&self, number: u64) {
+        if !crate::timeline::on() {
+            return;
+        }
+        let job = number + 1;
+        match self {
+            Job::Lists(_, recordings) => {
+                for recording in recordings.iter() {
+                    let id = recording.trace_id();
+                    if id != 0 {
+                        crate::timeline::command("behind.enqueue", job, id);
+                    }
+                }
+            }
+            Job::Present(_, _, shown) => {
+                crate::timeline::command("behind.present_queued", shown.frame, job);
+            }
+            _ => {}
+        }
+    }
+
+    fn unfold(self, _number: u64) -> Vec<Self> {
         let Job::Lists(queue, recordings) = self else {
             return vec![self];
         };
         let lists: Vec<This> = recordings.iter().map(|r| r.back()).collect();
-        let jobs = jobs_of(queue as This, &lists);
+        #[cfg(feature = "diagnostics")]
+        let _unfold = crate::timeline::command_span("behind.unfold", _number + 1, recordings.len() as u64);
+        let jobs = jobs_of(
+            queue as This,
+            &lists,
+            #[cfg(feature = "diagnostics")]
+            Some((&recordings, _number + 1)),
+        );
         // It stood for one submission not begun.
         let runs = jobs.iter().filter(|j| j.runs()).count() as u64;
         QUEUED.fetch_add(runs, Relaxed);
@@ -776,6 +809,17 @@ impl Work for Job {
             static ONCE: std::sync::Once = std::sync::Once::new();
             ONCE.call_once(|| tracing::warn!("a queue still stood at a wait at a present: it was not met"));
         }
+        #[cfg(feature = "diagnostics")]
+        if crate::timeline::on()
+            && let Job::Run(_, lists, _) | Job::Joined(_, lists, ..) = &self
+        {
+            for list in lists {
+                let (job, recording) = list.readiness;
+                if recording != 0 {
+                    crate::timeline::command("behind.start", job, recording);
+                }
+            }
+        }
         let is_present = matches!(self, Job::Present(..));
         let is_run = matches!(self, Job::Run(..) | Job::Joined(..));
         match self {
@@ -815,6 +859,8 @@ impl Work for Job {
                 }
             }
             Job::Present(texture, overlay, shown) => {
+                #[cfg(feature = "diagnostics")]
+                let _present = crate::timeline::command_span("behind.present", shown.frame, 0);
                 if let Some((texture, state)) = texture {
                     // (Where its lists were not translated when the title
                     // presented: the state they left it in.)
@@ -996,7 +1042,12 @@ pub(super) fn submit(this: This, lists: &[This]) {
         room(before + 1);
         return;
     }
-    let jobs = jobs_of(this, lists);
+    let jobs = jobs_of(
+        this,
+        lists,
+        #[cfg(feature = "diagnostics")]
+        None,
+    );
     let runs = jobs.iter().filter(|j| j.runs()).count() as u64;
     let before = QUEUED.fetch_add(runs, Relaxed);
     STATS[RUNS].fetch_add(runs, Relaxed);
@@ -1017,7 +1068,11 @@ fn room(queued: u64) {
 }
 
 /// What a submission of `lists` is in the line.
-fn jobs_of(this: This, lists: &[This]) -> Vec<Job> {
+fn jobs_of(
+    this: This,
+    lists: &[This],
+    #[cfg(feature = "diagnostics")] origin: Option<(&Recordings, u64)>,
+) -> Vec<Job> {
     let queue = this as usize;
     // In one piece up to the first list that waits for a memory value, as
     // `super::submit_cut` runs them; the rest part by part.
@@ -1036,13 +1091,30 @@ fn jobs_of(this: This, lists: &[This]) -> Vec<Job> {
             super::queue(this).kind
         )
     });
+    #[cfg(feature = "diagnostics")]
+    let readiness = |at: usize| {
+        if let Some((recordings, job)) = origin
+            && let id @ 1.. = recordings[at].trace_id()
+        {
+            return (job, id);
+        }
+        (0, 0)
+    };
     let mut jobs: Vec<Job> = Vec::new();
     if first > 0 {
-        let (taken, order) = crate::list::detach(&lists[..first]);
+        let (taken, order) = crate::list::detach_with(
+            &lists[..first],
+            #[cfg(feature = "diagnostics")]
+            readiness,
+        );
         jobs.push(Job::Run(queue, taken, order));
     }
     if first < lists.len() {
-        for (waits, taken, order) in crate::list::detach_parts(&lists[first..]) {
+        for (waits, taken, order) in crate::list::detach_parts_with(
+            &lists[first..],
+            #[cfg(feature = "diagnostics")]
+            |at| readiness(first + at),
+        ) {
             jobs.extend(waits.into_iter().map(Job::Value));
             jobs.push(Job::Run(queue, taken, order));
         }

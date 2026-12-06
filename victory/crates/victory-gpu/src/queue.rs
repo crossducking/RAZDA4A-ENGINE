@@ -1021,7 +1021,10 @@ extern "system" fn present(
         );
         called.end();
         #[cfg(feature = "diagnostics")]
-        frame_ends();
+        {
+            crate::timeline::command("title.present_return", frame, 0);
+            frame_ends();
+        }
         return S_OK;
     }
     #[cfg(windows)]

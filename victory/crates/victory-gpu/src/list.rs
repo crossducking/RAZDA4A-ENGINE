@@ -196,6 +196,9 @@ pub(crate) struct Detached {
     host: crate::host::HostList,
     _uploads: Vec<Upload>,
     _state: crate::draw::State,
+    /// Behind job number plus one and thin recording ID. Both are zero for untraced lists.
+    #[cfg(feature = "diagnostics")]
+    pub(crate) readiness: (u64, u64),
 }
 
 #[cfg(windows)]
@@ -380,7 +383,7 @@ pub(crate) fn recycle(mut lists: Vec<Detached>, ran: &[usize]) {
         return;
     }
     keep_idle(
-        lists.into_iter().map(|Detached { host, _uploads, _state }| {
+        lists.into_iter().map(|Detached { host, _uploads, _state, .. }| {
             // The descriptor slots and the upload memory its commands named.
             drop(_state);
             drop(_uploads);
@@ -401,7 +404,7 @@ pub(crate) fn recycle_landed(lists: Vec<Detached>, ran: &[usize]) {
         return;
     }
     keep_idle(
-        lists.into_iter().map(|Detached { host, _uploads, _state }| {
+        lists.into_iter().map(|Detached { host, _uploads, _state, .. }| {
             let held = host.take_held();
             crate::host::retire((held, _uploads, _state));
             host
@@ -545,11 +548,23 @@ pub(crate) type Parts = Vec<(Vec<ValueWait>, Vec<Detached>, Vec<usize>)>;
 /// the second naming is dropped (logged once).
 #[cfg(windows)]
 pub(crate) fn detach_parts(lists: &[This]) -> Parts {
+    detach_parts_with(
+        lists,
+        #[cfg(feature = "diagnostics")]
+        |_| (0, 0),
+    )
+}
+
+#[cfg(windows)]
+pub(crate) fn detach_parts_with(
+    lists: &[This],
+    #[cfg(feature = "diagnostics")] readiness: impl Fn(usize) -> (u64, u64),
+) -> Parts {
     let mut parts: Parts = vec![(Vec::new(), Vec::new(), Vec::new())];
     // The lists taken: where its one host list is (entry, place), or none
     // for a list of several parts.
     let mut seen: Vec<(This, Option<(usize, usize)>)> = Vec::new();
-    for &this in lists {
+    for (_index, &this) in lists.iter().enumerate() {
         if this.is_null() {
             continue;
         }
@@ -576,6 +591,8 @@ pub(crate) fn detach_parts(lists: &[This]) -> Parts {
         let uploads = std::mem::take(&mut *list.uploads.lock().unwrap_or_else(|e| e.into_inner()));
         let state = std::mem::take(&mut *list.state.lock().unwrap_or_else(|e| e.into_inner()));
         let single = earlier.is_empty() && gate.is_empty();
+        #[cfg(feature = "diagnostics")]
+        let readiness = readiness(_index);
         let mut pieces: Vec<(Vec<ValueWait>, Detached)> = earlier
             .into_iter()
             .map(|part| {
@@ -585,6 +602,8 @@ pub(crate) fn detach_parts(lists: &[This]) -> Parts {
                         host: part.host,
                         _uploads: Vec::new(),
                         _state: Default::default(),
+                        #[cfg(feature = "diagnostics")]
+                        readiness,
                     },
                 )
             })
@@ -595,6 +614,8 @@ pub(crate) fn detach_parts(lists: &[This]) -> Parts {
                 host,
                 _uploads: uploads,
                 _state: state,
+                #[cfg(feature = "diagnostics")]
+                readiness,
             },
         ));
         let mut last = None;
@@ -621,9 +642,21 @@ pub(crate) fn detach_parts(lists: &[This]) -> Parts {
 /// its next reset: what was taken, and which of them run in what order.
 #[cfg(windows)]
 pub(crate) fn detach(lists: &[This]) -> (Vec<Detached>, Vec<usize>) {
+    detach_with(
+        lists,
+        #[cfg(feature = "diagnostics")]
+        |_| (0, 0),
+    )
+}
+
+#[cfg(windows)]
+pub(crate) fn detach_with(
+    lists: &[This],
+    #[cfg(feature = "diagnostics")] readiness: impl Fn(usize) -> (u64, u64),
+) -> (Vec<Detached>, Vec<usize>) {
     let mut taken: Vec<(This, Detached)> = Vec::new();
     let mut order = Vec::new();
-    for &this in lists {
+    for (_index, &this) in lists.iter().enumerate() {
         if this.is_null() {
             continue;
         }
@@ -651,6 +684,8 @@ pub(crate) fn detach(lists: &[This]) -> (Vec<Detached>, Vec<usize>) {
                 host,
                 _uploads: uploads,
                 _state: state,
+                #[cfg(feature = "diagnostics")]
+                readiness: readiness(_index),
             },
         ));
     }

@@ -6749,6 +6749,20 @@ impl Host {
             crate::list::recycle(lists, &order);
             return;
         };
+        #[cfg(feature = "diagnostics")]
+        if crate::timeline::on() {
+            static NEXT_MEMBER: AtomicU64 = AtomicU64::new(1);
+            // `order` is this exact post-split dispatch, including repeated lists.
+            for &i in &order {
+                let (job, recording) = lists[i].readiness;
+                if recording != 0 {
+                    let member = NEXT_MEMBER.fetch_add(1, Ordering::Relaxed);
+                    crate::timeline::command("host.member_job", member, job);
+                    crate::timeline::command("host.member_recording", member, recording);
+                    crate::timeline::command("host.member_fence", member, *submitted);
+                }
+            }
+        }
         let told = !sent.writes.is_empty();
         let sizes = crate::memory::asked_sizes(order.iter().map(|&i| lists[i].host()));
         let most = {

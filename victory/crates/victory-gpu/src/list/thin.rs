@@ -140,11 +140,32 @@ impl Front {
         CHUNKS.fetch_add(1, Relaxed);
         let schedule = {
             let mut inner = held(&recording.inner);
-            inner.chunks.push_back(words);
+            #[cfg(feature = "diagnostics")]
+            let trace_id = recording.trace_id();
+            #[cfg(feature = "diagnostics")]
+            let chunk_id = if trace_id != 0 {
+                let chunk_id = NEXT_CHUNK.fetch_add(1, Relaxed);
+                crate::timeline::command("thin.chunk_queued", trace_id, chunk_id);
+                chunk_id
+            } else {
+                0
+            };
+            inner.chunks.push_back(Chunk {
+                words,
+                #[cfg(feature = "diagnostics")]
+                trace_id: chunk_id,
+            });
             !std::mem::replace(&mut inner.scheduled, true)
         };
         if schedule {
-            held(&READY).push_back(recording.clone());
+            {
+                let mut ready = held(&READY);
+                #[cfg(feature = "diagnostics")]
+                if let id @ 1.. = recording.trace_id() {
+                    crate::timeline::command("thin.ready", id, 0);
+                }
+                ready.push_back(recording.clone());
+            }
             WORK.notify_one();
         }
     }
@@ -152,6 +173,12 @@ impl Front {
     fn close(&mut self) {
         if self.closed {
             return;
+        }
+        #[cfg(feature = "diagnostics")]
+        if let Some(recording) = &self.recording
+            && let id @ 1.. = recording.trace_id()
+        {
+            crate::timeline::command("thin.close", id, 0);
         }
         self.put(CLOSE, &[]);
         self.closed = true;
@@ -177,12 +204,23 @@ static WORKER_DONE: Condvar = Condvar::new();
 struct WorkPermit(bool);
 
 impl WorkPermit {
-    fn acquire() -> Self {
+    fn acquire(#[cfg(feature = "diagnostics")] recording: u64) -> Self {
+        #[cfg(feature = "diagnostics")]
+        let _trace = crate::timeline::command_span("thin.permit", recording, 0);
         let cap = crate::host::recording_concurrency_cap();
         if cap == usize::MAX {
+            #[cfg(feature = "diagnostics")]
+            if recording != 0 {
+                // Unlimited workers do not use the tracked active counter.
+                crate::timeline::command("thin.permit_limit", 0, 0);
+            }
             return WorkPermit(false);
         }
         let mut active = ACTIVE_WORKERS.lock().unwrap_or_else(|e| e.into_inner());
+        #[cfg(feature = "diagnostics")]
+        if recording != 0 {
+            crate::timeline::command("thin.permit_limit", cap as u64, *active as u64);
+        }
         let mut spins = 0u32;
         while *active >= cap && spins < 2 {
             spins += 1;
@@ -190,7 +228,13 @@ impl WorkPermit {
                 .wait_timeout(active, std::time::Duration::from_millis(15))
                 .unwrap_or_else(|e| e.into_inner());
             active = guard;
-            if *active < crate::host::recording_concurrency_cap() {
+            let rechecked = crate::host::recording_concurrency_cap();
+            #[cfg(feature = "diagnostics")]
+            if recording != 0 {
+                let cap = if rechecked == usize::MAX { 0 } else { rechecked as u64 };
+                crate::timeline::command("thin.permit_recheck", cap, *active as u64);
+            }
+            if *active < rechecked {
                 break;
             }
         }
@@ -239,11 +283,24 @@ pub(crate) struct Recording {
     done: AtomicBool,
     moved: Condvar,
     abandoned: AtomicBool,
+    #[cfg(feature = "diagnostics")]
+    trace_id: AtomicU64,
 }
+
+struct Chunk {
+    words: Vec<u64>,
+    #[cfg(feature = "diagnostics")]
+    trace_id: u64,
+}
+
+#[cfg(feature = "diagnostics")]
+static NEXT_RECORDING: AtomicU64 = AtomicU64::new(1);
+#[cfg(feature = "diagnostics")]
+static NEXT_CHUNK: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Default)]
 struct Inner {
-    chunks: VecDeque<Vec<u64>>,
+    chunks: VecDeque<Chunk>,
     /// Streams translated (commands may name places in them until the end).
     kept: Vec<Vec<u64>>,
     /// It is among [`READY`] or being translated.
@@ -264,7 +321,23 @@ impl Recording {
             done: AtomicBool::new(false),
             moved: Condvar::new(),
             abandoned: AtomicBool::new(false),
+            #[cfg(feature = "diagnostics")]
+            trace_id: AtomicU64::new(0),
         }
+    }
+
+    /// Assigned on first observation and kept for this recording across captures.
+    #[cfg(feature = "diagnostics")]
+    pub(crate) fn trace_id(&self) -> u64 {
+        if !crate::timeline::on() {
+            return 0;
+        }
+        let id = self.trace_id.load(Relaxed);
+        if id != 0 {
+            return id;
+        }
+        let fresh = NEXT_RECORDING.fetch_add(1, Relaxed);
+        self.trace_id.compare_exchange(0, fresh, Relaxed, Relaxed).map_or_else(|id| id, |_| fresh)
     }
 
     pub(crate) fn done(&self) -> bool {
@@ -273,6 +346,8 @@ impl Recording {
 
     /// Waits until it is translated.
     pub(crate) fn wait(&self) {
+        #[cfg(feature = "diagnostics")]
+        let _trace = crate::timeline::command_span("thin.wait_done", self.trace_id(), 0);
         let mut inner = held(&self.inner);
         while !self.done() {
             inner = self.moved.wait(inner).unwrap_or_else(|e| e.into_inner());
@@ -287,7 +362,10 @@ impl Recording {
     /// Translates what there is.
     fn run(&self) {
         loop {
-            let _permit = WorkPermit::acquire();
+            let _permit = WorkPermit::acquire(
+                #[cfg(feature = "diagnostics")]
+                self.trace_id(),
+            );
             let need_list = held(&self.inner).back == 0;
             if need_list
                 && crate::host::emergency_pressure()
@@ -309,16 +387,33 @@ impl Recording {
                 }
                 (chunk, inner.back as This)
             };
+            #[cfg(feature = "diagnostics")]
+            let translating = {
+                let recording = self.trace_id();
+                // A chunk queued before capture has no publication event.
+                let chunk_id = if recording != 0 && chunk.trace_id == 0 {
+                    NEXT_CHUNK.fetch_add(1, Relaxed)
+                } else {
+                    chunk.trace_id
+                };
+                crate::timeline::command_span("thin.translate", recording, chunk_id)
+            };
             let began = std::time::Instant::now();
-            let (calls, closed) = translate(back, &chunk, || self.abandoned.load(Acquire));
+            let (calls, closed) = translate(back, &chunk.words, || self.abandoned.load(Acquire));
+            #[cfg(feature = "diagnostics")]
+            drop(translating);
             STATS[0].fetch_add(calls, Relaxed);
             STATS[1].fetch_add(began.elapsed().as_micros() as u64, Relaxed);
             let mut inner = held(&self.inner);
-            inner.kept.push(chunk);
+            inner.kept.push(chunk.words);
             if closed {
                 inner.closed = true;
                 let kept = std::mem::take(&mut inner.kept);
                 self.done.store(true, Release);
+                #[cfg(feature = "diagnostics")]
+                if let id @ 1.. = self.trace_id() {
+                    crate::timeline::command("thin.done", id, 0);
+                }
                 self.moved.notify_all();
                 drop(inner);
                 give_back(kept);
@@ -332,7 +427,7 @@ impl Recording {
 impl Drop for Recording {
     fn drop(&mut self) {
         let inner = self.inner.get_mut().unwrap_or_else(|e| e.into_inner());
-        give_back(inner.chunks.drain(..).chain(std::mem::take(&mut inner.kept)).collect());
+        give_back(inner.chunks.drain(..).map(|chunk| chunk.words).chain(std::mem::take(&mut inner.kept)).collect());
         if inner.back != 0 {
             if !inner.closed {
                 // Left in the middle.
@@ -390,6 +485,10 @@ fn start() {
                         }
                     }
                 };
+                #[cfg(feature = "diagnostics")]
+                if let id @ 1.. = recording.trace_id() {
+                    crate::timeline::command("thin.dequeue", id, 0);
+                }
                 if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| recording.run())).is_err() {
                     crate::host::fail(format_args!("a thread that translates lists panicked"));
                 }
@@ -459,6 +558,8 @@ pub(crate) fn for_external(this: This) -> Option<This> {
     let recording = front.recording.as_ref()?;
     let mut inner = held(&recording.inner);
     if inner.scheduled {
+        #[cfg(feature = "diagnostics")]
+        let _trace = crate::timeline::command_span("thin.wait_preceding", recording.trace_id(), 0);
         inner.waiting_for_back = true;
         inner = recording.moved.wait_while(inner, |i| i.scheduled).unwrap_or_else(|e| e.into_inner());
         inner.waiting_for_back = false;

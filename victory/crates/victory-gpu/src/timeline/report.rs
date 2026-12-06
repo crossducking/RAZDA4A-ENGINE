@@ -295,7 +295,7 @@ impl Trace {
                     trace.spans.entry(e.thread).or_default().push(i);
                 }
                 Kind::Frame => trace.frames.push((e.t1, e.thread)),
-                Kind::Told | Kind::Poll | Kind::Sample => {}
+                Kind::Told | Kind::Poll | Kind::Sample | Kind::Command => {}
             }
         }
         for waits in trace.waits.values_mut() {
@@ -699,6 +699,16 @@ pub(super) fn chrome(
         let (pid, tid, cpu) = (1, e.thread, e.cpu);
         match e.kind {
             Kind::Wake => {}
+            Kind::Command => {
+                let mode = if e.t0 == e.t1 { r#""ph":"i","s":"t""# } else { r#""ph":"X""# };
+                write!(
+                    out,
+                    ",\n{{{mode},\"pid\":{pid},\"tid\":{tid},\"ts\":{ts:.1},\"dur\":{dur:.1},\"cat\":\"command_readiness\",\"name\":\"{}\",\"args\":{{\"a\":{},\"b\":{},\"cpu\":{cpu}}}}}",
+                    escaped(e.name),
+                    e.a,
+                    e.b,
+                )?;
+            }
             Kind::Told => write!(
                 out,
                 ",\n{{\"ph\":\"i\",\"s\":\"t\",\"pid\":{pid},\"tid\":{tid},\"ts\":{ts:.1},\"cat\":\"told\",\"name\":\"{}\",\"args\":{{\"at\":\"{:#x}\",\"value\":\"{:#x}\"}}}}",

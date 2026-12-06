@@ -11,6 +11,8 @@ use std::sync::{Mutex, OnceLock};
 pub(super) enum Kind {
     /// A span of ours.
     Span,
+    /// A command-readiness event or span with two numeric keys.
+    Command,
     /// A run of list calls: `a` calls, `b` ticks inside them.
     Calls,
     /// A wait on the object `a` (an address, or a handle's value); `b`: the
@@ -65,6 +67,7 @@ const STACKS: usize = 1 << 16;
 pub(super) const DEPTH: usize = 14;
 
 static ON: AtomicBool = AtomicBool::new(false);
+static BURST: AtomicUsize = AtomicUsize::new(0);
 static SLOTS: AtomicPtr<Slot> = AtomicPtr::new(std::ptr::null_mut());
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 static STACK: AtomicPtr<[usize; DEPTH]> = AtomicPtr::new(std::ptr::null_mut());
@@ -159,6 +162,38 @@ fn stack() -> u32 {
         stacks.add(at).write(frames);
     }
     at as u32 + 1
+}
+
+/// A readiness milestone. Keys are interpreted by event name.
+#[inline]
+pub(crate) fn command(name: &'static str, a: u64, b: u64) {
+    if on() {
+        let now = ticks();
+        put(Kind::Command, name, (now, now), a, b, 0);
+    }
+}
+
+pub(crate) struct CommandSpan {
+    name: &'static str,
+    began: u64,
+    burst: usize,
+    a: u64,
+    b: u64,
+}
+
+#[inline]
+pub(crate) fn command_span(name: &'static str, a: u64, b: u64) -> CommandSpan {
+    let (began, burst) = if on() { (ticks(), BURST.load(Ordering::Relaxed)) } else { (0, 0) };
+    CommandSpan { name, began, burst, a, b }
+}
+
+impl Drop for CommandSpan {
+    #[inline]
+    fn drop(&mut self) {
+        if self.began != 0 && on() && self.burst == BURST.load(Ordering::Relaxed) {
+            put(Kind::Command, self.name, (self.began, ticks()), self.a, self.b, 0);
+        }
+    }
 }
 
 /// Shorter spans of ours are not kept (microseconds).
@@ -533,7 +568,9 @@ pub(crate) fn presented() {
         stage.before = Some(super::report::Threads::now());
         tracing::info!(file = %asked.file.display(), frames = asked.frames, "the timeline begins (VICTORY_TIMELINE)");
         begin();
-        if std::thread::Builder::new().name("victory-sample".into()).spawn(sample).is_err() {
+        if std::env::var("VICTORY_TIMELINE_SAMPLE").as_deref() != Ok("0")
+            && std::thread::Builder::new().name("victory-sample".into()).spawn(sample).is_err()
+        {
             tracing::warn!("the timeline is without samples of the title's threads");
         }
         frame();
@@ -593,6 +630,7 @@ pub(super) fn make_room() {
 
 /// Recording starts.
 pub(super) fn begin() {
+    BURST.fetch_add(1, Ordering::Relaxed);
     ON.store(true, Ordering::SeqCst);
 }
 
