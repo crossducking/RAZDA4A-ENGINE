@@ -27,7 +27,7 @@
 //! has run; a recording the title resets or releases without submitting it is
 //! not run any further.
 //!
-//! `VICTORY_THIN_EXTERNAL_PREFIX=1` translates a small, still private setup
+//! `VICTORY_THIN_EXTERNAL_PREFIX=1` translates a small, still private command
 //! prefix at the existing synchronous external call boundary. Later commands
 //! still go through the workers. Explicit 0 observes eligibility.
 
@@ -503,7 +503,6 @@ pub(crate) fn for_external(this: This) -> Option<This> {
 
 const EXTERNAL_PREFIX_SWITCH: &str = "VICTORY_THIN_EXTERNAL_PREFIX";
 const EXTERNAL_PREFIX_WORDS: usize = 512;
-const EXTERNAL_PREFIX_OPS: usize = 64;
 
 enum ExternalPrefixMode {
     Off,
@@ -545,7 +544,7 @@ enum ExternalStat {
     Calls,
     NonPrivate,
     TooLarge,
-    Unsupported,
+    InvalidPacket,
     Eligible,
     EligibleWords,
     EligibleOps,
@@ -561,8 +560,34 @@ const EXTERNAL_STAT_COUNT: usize = ExternalStat::WaitUs as usize + 1;
 const EXTERNAL_OP_COUNT: usize = COPY_TEXTURE as usize + 1;
 static EXTERNAL_STATS: [[AtomicU64; EXTERNAL_STAT_COUNT]; 2] =
     [const { [const { AtomicU64::new(0) }; EXTERNAL_STAT_COUNT] }; 2];
-static EXTERNAL_REJECTED_OPS: [[AtomicU64; EXTERNAL_OP_COUNT]; 2] =
+const DRAW_BUCKETS: usize = 5;
+static EXTERNAL_OPS: [[AtomicU64; EXTERNAL_OP_COUNT]; 2] =
     [const { [const { AtomicU64::new(0) }; EXTERNAL_OP_COUNT] }; 2];
+static EXTERNAL_DRAW_SIZE: [[AtomicU64; DRAW_BUCKETS]; 2] =
+    [const { [const { AtomicU64::new(0) }; DRAW_BUCKETS] }; 2];
+static EXTERNAL_DRAW_INSTANCES: [[AtomicU64; DRAW_BUCKETS]; 2] =
+    [const { [const { AtomicU64::new(0) }; DRAW_BUCKETS] }; 2];
+
+struct ExternalPacket {
+    ops: [u64; EXTERNAL_OP_COUNT],
+    draws_by_size: [u64; DRAW_BUCKETS],
+    draws_by_instances: [u64; DRAW_BUCKETS],
+    count: usize,
+}
+
+impl ExternalPacket {
+    fn tally(&self, enabled: bool) {
+        let arm = usize::from(enabled);
+        for (total, count) in EXTERNAL_OPS[arm].iter().zip(self.ops)
+            .chain(EXTERNAL_DRAW_SIZE[arm].iter().zip(self.draws_by_size))
+            .chain(EXTERNAL_DRAW_INSTANCES[arm].iter().zip(self.draws_by_instances))
+        {
+            if count != 0 {
+                total.fetch_add(count, Relaxed);
+            }
+        }
+    }
+}
 
 impl ExternalStat {
     fn add(self, enabled: bool, n: u64) {
@@ -582,13 +607,17 @@ fn log_external_prefix() {
         if calls == 0 && waits == 0 {
             continue;
         }
-        let unsupported_ops: Vec<_> = EXTERNAL_REJECTED_OPS[usize::from(enabled)].iter().enumerate().filter_map(|(op, n)| {
+        let arm = usize::from(enabled);
+        let op_histogram: Vec<_> = EXTERNAL_OPS[arm].iter().enumerate().filter_map(|(op, n)| {
             let count = n.swap(0, Relaxed);
-            (count != 0).then_some((op, count))
+            (count != 0).then(|| (op, opcode_name(op), count))
         }).collect();
+        let draw_size = EXTERNAL_DRAW_SIZE[arm].each_ref().map(|n| n.swap(0, Relaxed));
+        let draw_instances = EXTERNAL_DRAW_INSTANCES[arm].each_ref().map(|n| n.swap(0, Relaxed));
         tracing::info!(
             enabled, calls, non_private = NonPrivate.take(enabled), too_large = TooLarge.take(enabled),
-            unsupported = Unsupported.take(enabled), ?unsupported_ops, eligible = Eligible.take(enabled),
+            invalid_packet = InvalidPacket.take(enabled), ?op_histogram, ?draw_size, ?draw_instances,
+            eligible = Eligible.take(enabled),
             eligible_words = EligibleWords.take(enabled), eligible_ops = EligibleOps.take(enabled),
             no_permit = NoPermit.take(enabled), no_back = NoBack.take(enabled), inline = Inline.take(enabled),
             inline_us = InlineUs.take(enabled), waits, wait_us = WaitUs.take(enabled),
@@ -597,37 +626,54 @@ fn log_external_prefix() {
     }
 }
 
-enum PrefixReject {
-    TooLarge,
-    NotSetup(u64),
-}
-
-/// Recognises only setup commands whose original decoder may safely run on
-/// the caller. A small encoded draw or dispatch can still be costly.
-fn external_setup(words: &[u64]) -> Result<usize, PrefixReject> {
-    if words.len() > EXTERNAL_PREFIX_WORDS {
-        return Err(PrefixReject::TooLarge);
-    }
+/// Validates the private packet envelope and counts every command. This is
+/// the ordinary title ABI stream, including draws, copies and recorded waits.
+/// Counts use draw dimensions only. Descriptor and resource arguments stay private.
+fn describe_external_packet(words: &[u64]) -> Option<ExternalPacket> {
     if words.first() != Some(&(RESET | 1 << 16)) || words.len() < 2 {
-        return Err(PrefixReject::NotSetup(RESET));
+        return None;
     }
+    let mut packet = ExternalPacket {
+        ops: [0; EXTERNAL_OP_COUNT],
+        draws_by_size: [0; DRAW_BUCKETS],
+        draws_by_instances: [0; DRAW_BUCKETS],
+        count: 1,
+    };
+    packet.ops[RESET as usize] = 1;
     let mut rest = &words[2..];
-    let mut ops = 1;
-    while let Some(&head) = rest.first() {
-        let op = head & 0xffff;
-        if !matches!(op, UPLOAD | BARRIER | BARRIER_GROUPS | VIEWPORTS | SCISSORS | BLEND_FACTOR
-            | HEAPS | COMPUTE_CONSTANTS | GRAPHICS_CONSTANTS | INDEX_BUFFER | VERTEX_BUFFERS | TARGETS)
-            && !plain_setup(op)
-        {
-            return Err(PrefixReject::NotSetup(op));
+    while let Some((&head, tail)) = rest.split_first() {
+        let op = (head & 0xffff) as usize;
+        if op == RESET as usize || op == CLOSE as usize {
+            return None;
         }
-        rest = rest.get(1 + (head >> 16) as usize..).ok_or(PrefixReject::NotSetup(op))?;
-        ops += 1;
-        if ops > EXTERNAL_PREFIX_OPS {
-            return Err(PrefixReject::TooLarge);
+        let count = packet.ops.get_mut(op)?;
+        let (args, next) = tail.split_at_checked((head >> 16) as usize)?;
+        *count += 1;
+        if op == Plain::DRAW as usize || op == Plain::DRAW_INDEXED as usize {
+            let (&size, &instances) = (args.first()?, args.get(1)?);
+            // Size: 0, 1..64, 65..1024, 1025..65536, 65537+.
+            let size_bucket = match size {
+                0 => 0,
+                1..=64 => 1,
+                65..=1024 => 2,
+                1025..=65536 => 3,
+                _ => 4,
+            };
+            // Instances: 0, 1, 2..16, 17..256, 257+.
+            let instance_bucket = match instances {
+                0 => 0,
+                1 => 1,
+                2..=16 => 2,
+                17..=256 => 3,
+                _ => 4,
+            };
+            packet.draws_by_size[size_bucket] += 1;
+            packet.draws_by_instances[instance_bucket] += 1;
         }
+        packet.count += 1;
+        rest = next;
     }
-    Ok(ops)
+    Some(packet)
 }
 
 fn observe_external_prefix(recording: &Recording, words: &mut Vec<u64>, enabled: bool) {
@@ -640,20 +686,20 @@ fn observe_external_prefix(recording: &Recording, words: &mut Vec<u64>, enabled:
             return;
         }
     }
-    let ops = match external_setup(words) {
-        Ok(ops) => ops,
-        Err(PrefixReject::TooLarge) => {
-            TooLarge.add(enabled, 1);
-            return;
-        }
-        Err(PrefixReject::NotSetup(op)) => {
-            Unsupported.add(enabled, 1);
-            if let Some(tally) = EXTERNAL_REJECTED_OPS[usize::from(enabled)].get(op as usize) {
-                tally.fetch_add(1, Relaxed);
-            }
-            return;
-        }
+    if words.len() >= CHUNK {
+        TooLarge.add(enabled, 1);
+        return;
+    }
+    let Some(packet) = describe_external_packet(words) else {
+        InvalidPacket.add(enabled, 1);
+        return;
     };
+    packet.tally(enabled);
+    if words.len() > EXTERNAL_PREFIX_WORDS {
+        TooLarge.add(enabled, 1);
+        return;
+    }
+    let ops = packet.count;
     Eligible.add(enabled, 1);
     EligibleWords.add(enabled, words.len() as u64);
     EligibleOps.add(enabled, ops as u64);
@@ -718,6 +764,7 @@ macro_rules! plain {
         #[allow(clippy::upper_case_acronyms, non_camel_case_types)]
         #[repr(u64)]
         enum Plain { $($op),* , END }
+        const PLAIN_OPCODE_NAMES: &[&str] = &[$(stringify!($op)),*];
         $(extern "system" fn $name(this: This $(, $a: $t)*) {
             front(this).put(Plain::$op as u64, &[$(Word::word($a)),*]);
         })*
@@ -769,19 +816,6 @@ plain! {
     SYNC sync = super::sync, (flags: u32, control: u32, address: u64, size: u64);
 }
 
-fn plain_setup(op: u64) -> bool {
-    op == Plain::TOPOLOGY as u64
-        || op == Plain::STENCIL_REF as u64
-        || op == Plain::DEPTH_BOUNDS as u64
-        || op == Plain::COMPUTE_TABLE as u64
-        || op == Plain::GRAPHICS_TABLE as u64
-        || op == Plain::COMPUTE_CONSTANT as u64
-        || op == Plain::GRAPHICS_CONSTANT as u64
-        || op == Plain::COMPUTE_VIEW as u64
-        || op == Plain::GRAPHICS_VIEW as u64
-        || op == Plain::SET_PIPELINE as u64
-}
-
 const fn after(n: u64) -> u64 {
     Plain::END as u64 + n
 }
@@ -802,6 +836,19 @@ const TARGETS: u64 = after(13);
 const CLEAR_RTV: u64 = after(14);
 const CLEAR_DSV: u64 = after(15);
 const COPY_TEXTURE: u64 = after(16);
+const PACKET_OPCODE_NAMES: &[&str] = &[
+    "RESET", "CLOSE", "UPLOAD", "BARRIER", "BARRIER_GROUPS", "VIEWPORTS",
+    "SCISSORS", "BLEND_FACTOR", "HEAPS", "COMPUTE_CONSTANTS", "GRAPHICS_CONSTANTS",
+    "INDEX_BUFFER", "VERTEX_BUFFERS", "TARGETS", "CLEAR_RTV", "CLEAR_DSV", "COPY_TEXTURE",
+];
+
+fn opcode_name(op: usize) -> &'static str {
+    if op < PLAIN_OPCODE_NAMES.len() {
+        PLAIN_OPCODE_NAMES[op]
+    } else {
+        PACKET_OPCODE_NAMES[op - PLAIN_OPCODE_NAMES.len()]
+    }
+}
 
 /// The bytes of `count` things at `items` (none if null).
 fn bytes_of<'a, T>(items: *const T, count: usize) -> &'a [u8] {
@@ -1194,23 +1241,38 @@ const MINE: [(usize, *const ()); 50] = [
 mod tests {
     use super::*;
 
-    /// Every method of the tables that records is written down too: what is
-    /// left in both tables alike records nothing.
     #[test]
-    fn external_prefix_accepts_setup_and_rejects_small_dispatches() {
-        let mut words = vec![RESET | 1 << 16, 0, Plain::TOPOLOGY as u64 | 1 << 16, 4];
-        assert!(matches!(external_setup(&words), Ok(2)));
-        let dispatch = Plain::DISPATCH as u64;
-        words.extend([dispatch | 3 << 16, 1, 1, 1]);
-        assert!(matches!(external_setup(&words), Err(PrefixReject::NotSetup(op)) if op == dispatch));
-        words.truncate(4);
-        words.push(BARRIER | 5 << 16);
-        assert!(matches!(external_setup(&words), Err(PrefixReject::NotSetup(BARRIER))));
+    fn external_packet_accepts_rendering_and_totals_all_commands() {
+        let draw = Plain::DRAW as u64;
+        let indexed = Plain::DRAW_INDEXED as u64;
+        let wait = Plain::WAIT_VALUE as u64;
+        let write = Plain::WRITE32 as u64;
+        let copy = Plain::COPY_BUFFER as u64;
+        let mut words = vec![RESET | 1 << 16, 0];
+        words.extend([draw | 4 << 16, 3, 1, 0, 0]);
+        words.extend([indexed | 5 << 16, 1700, 5, 0, 0, 0]);
+        words.extend([wait | 3 << 16, 0, 0, 0]);
+        words.extend([write | 4 << 16, 0, 0, 0, 0]);
+        words.extend([copy | 5 << 16, 0, 0, 0, 0, 0]);
+        let packet = describe_external_packet(&words).unwrap();
+        assert_eq!(packet.count, 6);
+        for op in [RESET, draw, indexed, wait, write, copy] {
+            assert_eq!(packet.ops[op as usize], 1);
+        }
+        assert_eq!(opcode_name(draw as usize), "DRAW");
+        assert_eq!(opcode_name(COPY_TEXTURE as usize), "COPY_TEXTURE");
+        assert_eq!(packet.draws_by_size, [0, 1, 0, 1, 0]);
+        assert_eq!(packet.draws_by_instances, [0, 1, 1, 0, 0]);
+
+        words.push(CLOSE);
+        assert!(describe_external_packet(&words).is_none());
         words.pop();
-        words.extend(std::iter::repeat_n([Plain::STENCIL_REF as u64 | 1 << 16, 1], EXTERNAL_PREFIX_OPS).flatten());
-        assert!(matches!(external_setup(&words), Err(PrefixReject::TooLarge)));
+        words.push(BARRIER | 5 << 16);
+        assert!(describe_external_packet(&words).is_none());
     }
 
+    /// Every method of the tables that records is written down too: what is
+    /// left in both tables alike records nothing.
     #[test]
     fn every_recording_method_is_written_down() {
         const NOTHING: [usize; 16] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 28, 29, 33, 34, 73, 99, 124];
