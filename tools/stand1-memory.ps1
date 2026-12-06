@@ -22,6 +22,10 @@ $suites = [ordered]@{
         'shadow::relay_tests::two_flights_overlapping_ranges_and_a_cpu_write_in_between'
         'shadow::relay_tests::title_bytes_not_yet_on_the_card_are_not_taken_for_shader_writes'
         'inplace::xmem_range::tests::aligns_subpage_buffers_and_rejects_overflow'
+        'host::refresh_tests::unchanged_ranges_are_known'
+        'watch::tests::a_view_mapped_beside_a_guarded_one_makes_it_check_again'
+        'watch::tests::a_write_told_at_one_view_is_reported_at_the_others'
+        'watch::tests::bits_go_at_every_view'
     )
     'victory-hle' = @(
         'modules::xmem::tests::physical_pages_map_alias_and_unmap'

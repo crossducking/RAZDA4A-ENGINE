@@ -1,0 +1,15 @@
+{
+  "capture": "control-c654066-0802",
+  "sha256": {
+    "result.json": "e6bdcdae0927f58ea9453bd808f3ce9e3908c4be5740c377ae7d3ad3cfe160da",
+    "env.json": "37f02ecc8799e99c5ff1358e572ece4795c2003a1f5bd4f64b661a4393caa2e0",
+    "route116.csv": "4595d7c8d94609b9fdf8cce1f944d2e8968e20605f35aa2d8fcb59131157bdc9",
+    "pacing.csv": "daaa17349becd201af769ad6c1347de7c858c721c5324d19e6c16653c693f542",
+    "route-gate.csv": "4f712684d17ab8291a40aa953a9d2a08124986907cb458a778b06e0084d9ddd3",
+    "cpu-observer/capture.json": "a2bb147673613d9d32cbd306732e50602a08ba1191f01354739dbd38880c72a1",
+    "cpu-observer/snapshot-before.json": "904ea1e17f33d07d7ab3512e4b3090def8a2bc01ee25f44294691984a5941bc3",
+    "cpu-observer/snapshot-after.json": "9047ada1eb34c6b74cc12e7de6542277ce6f8169e7960c0d965724966f55fd64",
+    "cpu-observer/cpu-export.json": "b69ec9e25d97c5cf66142c34a6b3fec3546d9fff179c95833b55f46125625e9a",
+    "cpu-observer/cpu-raw.csv.gz": "9970af46351da2793e4c12bfe3f7773ac8298bf5ac63fc3a57590cf901362049"
+  }
+}
