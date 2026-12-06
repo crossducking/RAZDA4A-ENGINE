@@ -1,0 +1,83 @@
+# Run locally in a stand 1 checkout only. Default is a plan, with no I/O.
+[CmdletBinding()]
+param([switch]$RunOnStand1, [switch]$IncludeWarp, [string[]]$OtherBusyNames = @())
+
+$ErrorActionPreference = 'Stop'
+$suites = [ordered]@{
+    'victory-gpu' = @(
+        'residency::tests::physical_pressure_turns_on_at_one_and_a_half_and_off_at_two_and_a_half_gib'
+        'residency::tests::bake_and_lookahead_leave_room_for_live_game_allocations'
+        'residency::tests::either_constraint_enters_pressure_and_both_must_recover'
+        'residency::tests::prefetch_respects_existing_budgets_and_resumes_after_recovery'
+        'residency::tests::dxgi_auto_vram_tier_classification_and_policies'
+        'residency::tests::env_auto_parsing_and_commit_guard'
+        'pool::tests::reusable_bytes_exclude_reserved_and_resting_pieces'
+        'pool::tests::reusable_bytes_track_alignment_and_block_slot_reuse'
+        'pool::tests::reusable_bytes_match_free_ranges_through_allocation_and_reclaim'
+        'shadow::window_tests::window_budget_evicts_oldest_only_until_it_fits'
+        'shadow::window_tests::window_budget_counts_one_copy_under_several_keys_once'
+        'shadow::relay_tests::a_range_stays_closed_until_every_flight_that_declared_it_is_done'
+        'shadow::relay_tests::the_merge_stores_only_what_the_card_changed'
+        'shadow::relay_tests::ranges_are_cut_out'
+        'shadow::relay_tests::two_flights_overlapping_ranges_and_a_cpu_write_in_between'
+        'shadow::relay_tests::title_bytes_not_yet_on_the_card_are_not_taken_for_shader_writes'
+        'inplace::xmem_range::tests::aligns_subpage_buffers_and_rejects_overflow'
+    )
+    'victory-hle' = @(
+        'modules::xmem::tests::physical_pages_map_alias_and_unmap'
+        'modules::xmem::tests::runs_group_consecutive_pages_of_one_allocation'
+        'modules::xmem::tests::writes_cross_runs_and_allocations'
+    )
+    'victory-pe' = @(
+        'image::tests::parses_own_test_binary'
+        'image::tests::rva_to_file_offset_maps_entry_point'
+        'image::tests::rva_to_file_offset_rejects_offsets_past_4_gib'
+        'image::tests::rejects_iat_outside_image'
+    )
+}
+if ($IncludeWarp) {
+    $suites['victory-gpu'] += 'inplace::xmem_range::tests::native_buffer_keeps_the_section_range_after_shadow_release'
+}
+
+if (!$RunOnStand1) {
+    foreach ($pkg in $suites.Keys) {
+        Write-Output "$pkg ($($suites[$pkg].Count))"
+        $suites[$pkg]
+    }
+    return
+}
+
+if ($env:OS -ne 'Windows_NT') { throw 'Requires Windows on stand 1' }
+if (!$env:CARGO_TARGET_DIR) { throw 'Set the shared CARGO_TARGET_DIR first' }
+$busyNames = @('victory','RAZDA4A_XEN','fold-pass','bary-pass','pass-trace','cargo','rustc','dotnet') + $OtherBusyNames
+$oldBacking = $env:VICTORY_FILE_PHYSICAL
+Push-Location (Join-Path $PSScriptRoot '..\victory')
+try {
+    $common = git rev-parse --path-format=absolute --git-common-dir
+    if ($LASTEXITCODE -or !$common) { throw 'Run from the project checkout' }
+    $lock = $env:VICTORY_HEAVY_LOCK
+    if (!$lock) { $lock = Join-Path (Split-Path $common -Parent) 'heavy.lock' }
+    $guard = [IO.FileStream]::new($lock, [IO.FileMode]::CreateNew, [IO.FileAccess]::ReadWrite,
+        [IO.FileShare]::None, 4096, [IO.FileOptions]::DeleteOnClose)
+    try {
+        if (Get-Process -Name $busyNames -ErrorAction SilentlyContinue) { throw 'Stand busy' }
+        $env:VICTORY_FILE_PHYSICAL = '0'
+        foreach ($pkg in $suites.Keys) {
+            $names = $suites[$pkg]
+            $cargoArgs = @('test', '--offline', '--locked', '--target', 'x86_64-pc-windows-msvc',
+                '-p', $pkg, '--lib', '--', '--exact', '--test-threads=1', '--color=never', '--format=pretty')
+            $out = & cargo @cargoArgs @names
+            $code = $LASTEXITCODE
+            $out
+            if ($code -ne 0) { throw "$pkg failed ($code)" }
+            foreach ($name in $names) {
+                if ($out -cnotcontains "test $name ... ok") { throw "Missing pass for $name" }
+            }
+        }
+    } finally {
+        $guard.Dispose()
+    }
+} finally {
+    $env:VICTORY_FILE_PHYSICAL = $oldBacking
+    Pop-Location
+}
