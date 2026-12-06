@@ -885,9 +885,9 @@ pub(crate) fn emit_breakdown(presented_total: u64) {
 
     tracing::info!(
         target: "phase2_prof",
-        "PHASE2_LISTED: updates/f[writeback={:.0} relookup={:.0}]",
-        cntf(c::LISTED_WRITEBACK),
-        cntf(c::LISTED_RELOOKUP),
+        "PHASE2_LISTED: frames={frames} updates[writeback={} relookup={}]",
+        cnt(c::LISTED_WRITEBACK),
+        cnt(c::LISTED_RELOOKUP),
     );
 
     tracing::info!(

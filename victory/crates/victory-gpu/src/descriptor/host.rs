@@ -6500,6 +6500,7 @@ mod tests {
         assert_eq!(release(b), 0);
         // SAFETY: a plain device query after copying the descriptors.
         assert!(unsafe { device.device.GetDeviceRemovedReason() }.is_ok());
+        println!("LISTED_SNAPSHOT_WRITEBACK_GPU: snapshot_slots=8 epoch_rechecks=2 overwritten=2 released_view_rejected=1");
     }
 
     /// Raw views (constant buffers are made raw too) start on 16 bytes of
