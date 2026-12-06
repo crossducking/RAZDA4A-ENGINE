@@ -3205,7 +3205,8 @@ impl State {
             host.texture_slots_waiting(frame);
         }
         let baking = crate::texture::BAKING.get();
-        let (mut due, census) = host.texture_slots_due(frame, if baking { 1 << 16 } else { 4096 });
+        let required = PASS_BUDGET.get().is_some_and(|(_, _, bake)| bake);
+        let (mut due, census) = host.select_texture_slots(frame, if baking { 1 << 16 } else { 4096 }, !required && !baking);
         // (Those that are due later after all that are due.)
         let on_time = due.len();
         if baking {
@@ -3276,7 +3277,6 @@ impl State {
         // (`VICTORY_RESIDENCY=1`, codec-d/cool_fox: the frame's ceiling while
         // the system is short of memory, after the catch-up and early budgets;
         // not for a bake, which samples its textures at once.)
-        let required = PASS_BUDGET.get().is_some_and(|(_, _, bake)| bake);
         let (span, bytes_at_most) = if !required && PASS_BUDGET.get().is_none() && frame >= 240 {
             static GP_MS: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
             static GP_MB: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
