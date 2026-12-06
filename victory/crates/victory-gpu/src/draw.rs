@@ -5123,6 +5123,8 @@ impl State {
         crate::phase2_prof::inc(crate::phase2_prof::c::CBV_OK_COPY);
         crate::phase2_prof::inc_by(crate::phase2_prof::c::CBV_OK_COPY_BYTES, u64::from(size));
         let Some((buffer, base, offset, to)) = list.scratch_cbv(u64::from(size)) else {
+            static ONCE: std::sync::Once = std::sync::Once::new();
+            ONCE.call_once(|| tracing::warn!(index, size, "could not allocate a table CBV snapshot"));
             host.make_null(index);
             return false;
         };
