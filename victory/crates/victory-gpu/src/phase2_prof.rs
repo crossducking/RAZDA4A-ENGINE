@@ -287,8 +287,10 @@ pub(crate) mod c {
     pub(crate) const BATCH_UAV_LIST_DROP: usize = 108;
     pub(crate) const BATCH_UAV_TRIMMED: usize = 109;
     pub(crate) const BATCH_UAV_OVERFLOW: usize = 110;
+    pub(crate) const LISTED_WRITEBACK: usize = 111;
+    pub(crate) const LISTED_RELOOKUP: usize = 112;
 
-    pub(crate) const COUNT: usize = 111;
+    pub(crate) const COUNT: usize = 113;
 }
 
 pub(crate) mod lock {
@@ -879,6 +881,13 @@ pub(crate) fn emit_breakdown(presented_total: u64) {
         cntf(c::OS_VIRTUAL_PROTECT),
         cntf(c::OS_READ_MEM),
         cntf(c::OS_WRITE_MEM),
+    );
+
+    tracing::info!(
+        target: "phase2_prof",
+        "PHASE2_LISTED: updates/f[writeback={:.0} relookup={:.0}]",
+        cntf(c::LISTED_WRITEBACK),
+        cntf(c::LISTED_RELOOKUP),
     );
 
     tracing::info!(

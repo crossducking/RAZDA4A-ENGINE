@@ -65,6 +65,11 @@ fn stage3_inplace_tables() -> bool {
     })
 }
 
+fn listed_writeback() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_LISTED_WRITEBACK").is_some_and(|v| v == "1"))
+}
+
 fn stage3_direct_cbv() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
@@ -5845,6 +5850,8 @@ impl State {
             let mut miss_ro_ready = [0u64; 4];
             let mut miss_depth = [0u64; 4];
             let mut new_kept = Vec::new();
+            let writeback = list_views && listed_writeback();
+            let mut listed_updates = 0;
             crate::descriptor::host::with_list_views(recording, |mut lv_opt| {
             for iter_i in 0..total_iters {
                 let k = if sparse { active_slots[iter_i as usize] } else { iter_i };
@@ -5910,7 +5917,7 @@ impl State {
                 if list_views
                     && words[0] == crate::descriptor::VIEW_TAG
                     && let Some(lv) = lv_opt.as_deref_mut()
-                    && let Some((wkey, lv_at, main_h, twin_h, mut listed, listed_view_opt)) = {
+                    && let Some((wkey, lv_at, main_h, twin_h, entry, listed_view_opt)) = {
                         let _p2_li = crate::phase2_prof::span(crate::phase2_prof::t::DRAW_LISTED);
                         let tested = TESTED_DEPTH.get();
                         host.make_listed_with(
@@ -5927,6 +5934,7 @@ impl State {
                         )
                     }
                 {
+                    let mut listed = *entry.metadata;
                     if listed.cbv_direct != 0 {
                         tpl_valid = false;
                         if listed.cbv_direct == 1 {
@@ -6040,7 +6048,7 @@ impl State {
                         listed.tabled = Some((title + k, kind.is_some()));
                         host.texture_slot_tabled_in(title + k, kind.is_some(), frame);
                         if kind.is_some() {
-                            let lv_kept = lv_opt.as_deref().and_then(|lv| lv.cold_kept(lv_at));
+                            let lv_kept = entry.kept();
                             host.mirror_title_from_listed(
                                 list,
                                 title + k,
@@ -6055,10 +6063,13 @@ impl State {
                             );
                         }
                     }
-                    if was != (listed.ready, listed.tabled)
-                        && let Some(lv) = lv_opt.as_deref_mut()
-                    {
-                        lv.set_listed(wkey, listed);
+                    if was != (listed.ready, listed.tabled) {
+                        if writeback {
+                            *entry.metadata = listed;
+                        } else if let Some(lv) = lv_opt.as_deref_mut() {
+                            lv.set_listed(wkey, listed);
+                        }
+                        listed_updates += 1;
                     }
                     continue;
                 }
@@ -6188,6 +6199,14 @@ impl State {
                 }
             }
             });
+            if listed_updates != 0 {
+                let counter = if writeback {
+                    crate::phase2_prof::c::LISTED_WRITEBACK
+                } else {
+                    crate::phase2_prof::c::LISTED_RELOOKUP
+                };
+                crate::phase2_prof::inc_by(counter, listed_updates);
+            }
             if !new_kept.is_empty() {
                 self.list_kept.append(&mut new_kept);
             }

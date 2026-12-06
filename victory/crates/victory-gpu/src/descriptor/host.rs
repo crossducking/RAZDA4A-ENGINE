@@ -3196,7 +3196,7 @@ impl HostHeap {
                 batch,
                 &mut scratch_kept,
             )?;
-            Some((listed, view))
+            Some((*listed.metadata, view))
         });
         for res in scratch_kept {
             crate::host::retire_resource(res);
@@ -3205,9 +3205,9 @@ impl HostHeap {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn make_listed_with(
+    pub(crate) fn make_listed_with<'a>(
         &self,
-        views: &mut ListViews,
+        views: &'a mut ListViews,
         words: [u32; 3],
         index: u32,
         epoch: u64,
@@ -3222,7 +3222,7 @@ impl HostHeap {
         u32,
         D3D12_CPU_DESCRIPTOR_HANDLE,
         Option<D3D12_CPU_DESCRIPTOR_HANDLE>,
-        Listed,
+        ListedEntry<'a>,
         Option<View>,
     )> {
         if self.sampler {
@@ -3234,12 +3234,8 @@ impl HostHeap {
             ptr: v_start + at as usize * v_step,
         };
         let twins = self.twins.get(index as usize).is_some();
-        let (at, twin_flag, listed, static_kept) = match views.made.entry(wkey) {
-            std::collections::hash_map::Entry::Occupied(entry) => {
-                let m = entry.get();
-                let sk = if index < self.count { m.kept.clone() } else { None };
-                (m.at, m.twin, m.listed, sk)
-            }
+        let entry = match views.made.entry(wkey) {
+            std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
             std::collections::hash_map::Entry::Vacant(vacant) => {
                 let view = super::view_at(words[1], words[2])?;
                 let at = 2 * views.cold.len() as u32;
@@ -3357,25 +3353,23 @@ impl HostHeap {
                 if let Some(res) = &kept {
                     list_kept.push(res.clone());
                 }
-                let sk = if index < self.count { kept.clone() } else { None };
                 views.cold.push((view, cold_cbv, kept.clone()));
                 vacant.insert(ListView {
                     at,
                     twin: twin_flag,
                     kept,
                     listed,
-                });
-                (at, twin_flag, listed, sk)
+                })
             }
         };
+        let ListView { at, twin: twin_flag, kept, listed } = entry;
+        let (at, twin_flag) = (*at, *twin_flag);
+        let cold = &views.cold[(at / 2) as usize];
         // In shadow_mode == 2, if this cached CBV range later acquired GPU
         // writes, fall back to the normal CBV path for this draw.
         if listed.cbv_direct == 2
             && crate::port_cbv::shadow_mode() == 2
-            && views
-                .cold
-                .get((at / 2) as usize)
-                .and_then(|c| c.1.as_ref())
+            && cold.1.as_ref()
                 .is_some_and(|(s, addr, sz)| s.is_gpu_written_in(*addr, u64::from(*sz)))
         {
             crate::phase2_prof::inc(crate::phase2_prof::c::CBV_FAIL_LISTED_RECHECK);
@@ -3394,6 +3388,7 @@ impl HostHeap {
             None
         };
         if index < self.count {
+            let static_kept = kept.clone();
             self.keep_ref(index, static_kept.as_ref());
         }
         let effective_kind = kind_override.or_else(|| is_selected.then_some(()).and(listed.kind));
@@ -3403,12 +3398,8 @@ impl HostHeap {
                     && ((listed.ready.1 == usize::MAX && listed.ready.0 == ro_epoch)
                         || (listed.ready.0 == epoch && listed.ready.1 == tested_depth)))
             });
-        let view = if need_view {
-            views.cold.get((at / 2) as usize).map(|c| c.0.clone())
-        } else {
-            None
-        };
-        Some((wkey, at, main_h, twin_h, listed, view))
+        let view = need_view.then(|| cold.0.clone());
+        Some((wkey, at, main_h, twin_h, ListedEntry { metadata: listed, cold }, view))
     }
 
     /// Stage 3 v4: populates a title table slot `index < self.count` directly in
@@ -6417,6 +6408,100 @@ fn null_view(at: D3D12_CPU_DESCRIPTOR_HANDLE) {
 mod tests {
     use super::*;
 
+    #[test]
+    fn listed_snapshot_writeback_follows_the_bound_view_and_recording() {
+        use victory_shader::native::ResourceType::Srv;
+
+        let Some(device) = host() else { return };
+        let heap = HostHeap::new(false, 4).expect("a host view heap");
+        let first = heap.dynamic(4).expect("four snapshot slots");
+        let a = crate::resource::test_buffer(65536);
+        let b = crate::resource::test_buffer(65536);
+        let buffer_words = |resource: crate::object::This| {
+            let [id, generation] = super::super::words_for(View::Shader(
+                resource as usize,
+                Some([42, 1, 5768, 0, 0, 0, 64, 0, 0, 0]),
+            ));
+            [VIEW_TAG, id, generation]
+        };
+        let old = buffer_words(a);
+        let replacement = buffer_words(b);
+        assert_ne!(old, replacement);
+
+        for (recording, writeback) in [(1, false), (2, true)] {
+            let mut batch = CopyBatch::new();
+            let mut retained = Vec::new();
+            with_list_views(recording, |views| {
+                let views = views.expect("the CPU descriptor heap");
+                let mut original_source = 0;
+                for (offset, words, expected, ro_epoch) in [
+                    (0, old, None, 11),
+                    (1, old, Some((0, true)), 11),
+                    (2, old, Some((1, true)), 12),
+                    (3, replacement, None, 12),
+                ] {
+                    let (key, _, source, _, entry, view) = heap
+                        .make_listed_with(
+                            views,
+                            words,
+                            first + offset,
+                            10,
+                            ro_epoch,
+                            0,
+                            Some(Srv),
+                            false,
+                            &mut batch,
+                            &mut retained,
+                        )
+                        .expect("a listed buffer descriptor");
+                    assert!(entry.kept().is_some());
+                    assert_eq!(entry.metadata.tabled, expected);
+                    assert_eq!(
+                        entry.metadata.ready,
+                        if expected.is_some() { (11, usize::MAX, false) } else { (0, 0, false) },
+                    );
+                    assert_eq!(view.is_some(), offset != 1, "a new epoch must recheck the view");
+                    match offset {
+                        0 => original_source = source.ptr,
+                        1 | 2 => assert_eq!(source.ptr, original_source, "same view at the rebound table"),
+                        _ => assert_ne!(source.ptr, original_source, "overwritten view uses its own source"),
+                    }
+                    let mut updated = *entry.metadata;
+                    updated.tabled = Some((offset, true));
+                    updated.ready = (ro_epoch, usize::MAX, false);
+                    if writeback {
+                        *entry.metadata = updated;
+                    } else {
+                        views.set_listed(key, updated);
+                    }
+                }
+                assert_eq!(views.made[&ListViews::key(old)].listed.tabled, Some((2, true)));
+                assert_eq!(views.made[&ListViews::key(replacement)].listed.tabled, Some((3, true)));
+            });
+            heap.flush_copy_batch(&mut batch);
+            assert_eq!(retained.len(), 2);
+        }
+
+        let release = |resource| {
+            crate::object::slot::<extern "system" fn(crate::object::This) -> u32>(resource, 0x10)(resource)
+        };
+        assert_eq!(release(a), 0);
+        assert!(!crate::descriptor::is_view_live(old[1], old[2]));
+        assert!(crate::descriptor::is_view_live(replacement[1], replacement[2]));
+        with_list_views(3, |views| {
+            let views = views.expect("the CPU descriptor heap");
+            let mut batch = CopyBatch::new();
+            let mut retained = Vec::new();
+            assert!(heap.make_listed_with(
+                views, old, first, 10, 11, 0, Some(Srv), false, &mut batch, &mut retained,
+            ).is_none());
+            assert!(retained.is_empty());
+        });
+        assert_eq!(release(b), 0);
+        // SAFETY: a plain device query after copying the descriptors.
+        assert!(unsafe { device.device.GetDeviceRemovedReason() }.is_ok());
+    }
+
     /// Raw views (constant buffers are made raw too) start on 16 bytes of
     /// their host copy, other views on their element: the host refuses a
     /// raw view 4, 8 or 12 bytes past a 16-byte boundary and removes the
@@ -7692,6 +7777,19 @@ struct ListView {
 }
 
 type ListViewCold = (View, Option<(std::sync::Arc<crate::shadow::Shadow>, u64, u32)>, Kept);
+
+/// An entry already resolved in this recording's map. Only its usage metadata
+/// is writable, and the borrow ends before another descriptor can use the map.
+pub(crate) struct ListedEntry<'a> {
+    pub(crate) metadata: &'a mut Listed,
+    cold: &'a ListViewCold,
+}
+
+impl ListedEntry<'_> {
+    pub(crate) fn kept(&self) -> Option<&ID3D12Resource> {
+        self.cold.2.as_ref()
+    }
+}
 
 /// The descriptors a thread made for one recording of a list, by the record
 /// they were made from, in a heap the card does not see.
