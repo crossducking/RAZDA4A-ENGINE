@@ -26,6 +26,12 @@
 //! right after. Objects named (pipelines, resources) must live until the list
 //! has run; a recording the title resets or releases without submitting it is
 //! not run any further.
+//!
+//! `VICTORY_THIN_DIRECT=1` tries direct recording on the title thread for a
+//! graphics list whose previous submitted recording fit in one chunk and used
+//! viewport, scissor, blend or stencil state. The list still enters the same
+//! submission lane. `0` observes eligibility, and a diagnostics A/B switch
+//! samples its value only at the beginning of a recording.
 
 use super::*;
 use std::collections::VecDeque;
@@ -58,6 +64,82 @@ pub(crate) fn wanted() -> bool {
     *ON.get_or_init(|| std::env::var_os("VICTORY_THIN").is_some_and(|v| v == "1"))
 }
 
+/// Optional direct recording on the title thread. A switch change is seen
+/// only at the next Reset. Explicit 0 observes eligibility without forwarding.
+const DIRECT_SWITCH: &str = "VICTORY_THIN_DIRECT";
+
+enum DirectMode {
+    Off,
+    Observe,
+    On,
+    #[cfg(feature = "diagnostics")]
+    Phase(u32),
+}
+
+fn direct_mode() -> &'static DirectMode {
+    static MODE: OnceLock<DirectMode> = OnceLock::new();
+    MODE.get_or_init(|| {
+        #[cfg(feature = "diagnostics")]
+        if let Some(bit) = crate::ab::bit(DIRECT_SWITCH) {
+            return DirectMode::Phase(bit);
+        }
+        match std::env::var(DIRECT_SWITCH).as_deref() {
+            Ok("0") => DirectMode::Observe,
+            Ok("1") => DirectMode::On,
+            _ => DirectMode::Off,
+        }
+    })
+}
+
+/// Restricted to one open direct recording at a time. The permit also makes
+/// it visible to thin workers if memory pressure rises before Close.
+struct DirectRecording {
+    back: usize,
+    _permit: WorkPermit,
+    // Preserve the lifetime of the uncommon calls' packet data through Close.
+    kept: Vec<Vec<u64>>,
+}
+
+#[derive(Default)]
+struct DirectStats {
+    eligible: bool,
+    began: bool,
+    external: bool,
+    words: usize,
+    calls: u64,
+    fixed: u64,
+    native: u64,
+    compat: u64,
+    packed: u64,
+    words_avoided: u64,
+}
+
+impl DirectStats {
+    fn short_fixed(&self) -> bool {
+        !self.external && self.words <= CHUNK - 3 && self.fixed != 0
+    }
+
+    fn account(&mut self, op: u64, words: usize) {
+        if op != RESET && op != CLOSE {
+            self.words = self.words.saturating_add(words);
+            self.calls += 1;
+            self.fixed += u64::from(native_fixed(op));
+        }
+    }
+
+    fn submitted(&self) {
+        let values = [
+            1, u64::from(self.eligible), u64::from(self.began), self.calls,
+            self.fixed, self.native, self.compat, self.packed, self.words_avoided,
+        ];
+        for (total, added) in DIRECT_TOTALS.iter().zip(values) {
+            total.fetch_add(added, Relaxed);
+        }
+    }
+}
+
+static DIRECT_TOTALS: [AtomicU64; 9] = [const { AtomicU64::new(0) }; 9];
+
 /// What a title list keeps: the recording being written and the words of it
 /// not handed over yet.
 #[derive(Default)]
@@ -66,6 +148,8 @@ pub(super) struct Front {
     words: Vec<u64>,
     closed: bool,
     submitted: bool,
+    direct: Option<DirectRecording>,
+    direct_stats: Option<DirectStats>,
 }
 
 impl Drop for Front {
@@ -83,16 +167,63 @@ impl Front {
         {
             recording.abandoned.store(true, Release);
         }
+        // If a recording was abandoned, its back list was closed above, before
+        // releasing the direct path's packet data and worker permit.
+        self.direct = None;
         self.words.clear();
     }
 
     /// Begins a recording, with `pipeline` bound.
     pub(super) fn begin(&mut self, kind: u32, pipeline: This) {
+        let mode = direct_mode();
+        let eligible = kind == 0
+            && self.closed
+            && self.submitted
+            && self.direct_stats.as_ref().is_some_and(DirectStats::short_fixed);
         self.leave();
-        self.recording = Some(Arc::new(Recording::new(kind)));
+        let recording = Arc::new(Recording::new(kind));
         self.closed = false;
         self.submitted = false;
-        self.put(RESET, &[pipeline as u64]);
+        self.direct_stats = (!matches!(mode, DirectMode::Off)).then(|| DirectStats { eligible, ..Default::default() });
+        let enabled = match mode {
+            DirectMode::On => true,
+            #[cfg(feature = "diagnostics")]
+            DirectMode::Phase(bit) => crate::ab::on(*bit),
+            _ => false,
+        };
+        if eligible && enabled
+            && let Some(permit) = WorkPermit::direct()
+        {
+            let back = back_list(kind);
+            reset_back(back, pipeline);
+            if super::host_list(back).is_some() {
+                held(&recording.inner).back = back as usize;
+                self.direct = Some(DirectRecording { back: back as usize, _permit: permit, kept: Vec::new() });
+                self.direct_stats.as_mut().unwrap().began = true;
+            } else {
+                // Leave the worker's normal new-back check and reclaim intact.
+                give_back_list(back as usize);
+            }
+        }
+        self.recording = Some(recording);
+        if self.direct.is_none() {
+            self.put(RESET, &[pipeline as u64]);
+        }
+    }
+
+    /// The already-open back list, owned for the duration of this recording.
+    #[inline]
+    fn forward(&mut self, op: u64, words: usize) -> Option<This> {
+        let back = self.direct.as_ref()?.back;
+        let stats = self.direct_stats.as_mut().unwrap();
+        stats.account(op, words);
+        stats.words_avoided += words as u64;
+        if native_fixed(op) {
+            stats.native += 1;
+        } else {
+            stats.compat += 1;
+        }
+        Some(back as This)
     }
 
     #[inline]
@@ -102,9 +233,7 @@ impl Front {
         }
         self.words.push(op | (args.len() as u64) << 16);
         self.words.extend_from_slice(args);
-        if self.words.len() >= CHUNK {
-            self.hand_over();
-        }
+        self.finish_packet(op, args.len() + 1);
     }
 
     /// [`Self::put`] of some words and then the bytes of some things.
@@ -125,7 +254,23 @@ impl Front {
         }
         let len = (self.words.len() - at - 1) as u64;
         self.words[at] = op | len << 16;
-        if self.words.len() >= CHUNK {
+        self.finish_packet(op, len as usize + 1);
+    }
+
+    #[inline]
+    fn finish_packet(&mut self, op: u64, words: usize) {
+        if let Some(stats) = self.direct_stats.as_mut() {
+            stats.account(op, words);
+        }
+        if let Some(direct) = self.direct.as_mut() {
+            // Unforwarded methods use exactly the existing decoder, on the
+            // same back list, before the next title call can reach it.
+            let packet = std::mem::take(&mut self.words);
+            let translated = translate(direct.back as This, &packet, || false);
+            debug_assert_eq!(translated, (1, false));
+            direct.kept.push(packet);
+            self.direct_stats.as_mut().unwrap().packed += 1;
+        } else if self.words.len() >= CHUNK {
             self.hand_over();
         }
     }
@@ -153,9 +298,22 @@ impl Front {
         if self.closed {
             return;
         }
-        self.put(CLOSE, &[]);
-        self.closed = true;
-        self.hand_over();
+        if let Some(direct) = self.direct.take() {
+            super::close(direct.back as This);
+            self.closed = true;
+            let recording = self.recording.as_ref().unwrap();
+            let mut inner = held(&recording.inner);
+            inner.closed = true;
+            recording.done.store(true, Release);
+            recording.moved.notify_all();
+            drop(inner);
+            drop(direct);
+            crate::queue::line_moved();
+        } else {
+            self.put(CLOSE, &[]);
+            self.closed = true;
+            self.hand_over();
+        }
     }
 }
 
@@ -177,6 +335,15 @@ static WORKER_DONE: Condvar = Condvar::new();
 struct WorkPermit(bool);
 
 impl WorkPermit {
+    fn direct() -> Option<Self> {
+        let mut active = held(&ACTIVE_WORKERS);
+        if *active != 0 || crate::host::recording_concurrency_cap() != usize::MAX {
+            return None;
+        }
+        *active += 1;
+        Some(WorkPermit(true))
+    }
+
     fn acquire() -> Self {
         let cap = crate::host::recording_concurrency_cap();
         if cap == usize::MAX {
@@ -339,15 +506,7 @@ impl Drop for Recording {
                 STATS[3].fetch_add(1, Relaxed);
                 super::close(inner.back as This);
             }
-            let limit = if crate::host::emergency_pressure() { 2 } else { BACKS_MOST };
-            let mut backs = held(&BACKS);
-            if backs.len() < limit {
-                backs.push(inner.back);
-            } else {
-                drop(backs);
-                // SAFETY: owned boxed `List`.
-                unsafe { drop(Box::from_raw(inner.back as *mut List)) };
-            }
+            give_back_list(inner.back);
         }
     }
 }
@@ -359,6 +518,19 @@ fn give_back(streams: Vec<Vec<u64>>) {
             s.clear();
             words.push(s);
         }
+    }
+}
+
+/// Returns an owned, closed list, or frees it when the pool is full.
+fn give_back_list(back: usize) {
+    let limit = if crate::host::emergency_pressure() { 2 } else { BACKS_MOST };
+    let mut backs = held(&BACKS);
+    if backs.len() < limit {
+        backs.push(back);
+    } else {
+        drop(backs);
+        // SAFETY: owned boxed `List`.
+        unsafe { drop(Box::from_raw(back as *mut List)) };
     }
 }
 
@@ -412,6 +584,11 @@ pub(crate) fn submitted(lists: &[This]) -> Arc<[Arc<Recording>]> {
             // SAFETY: the title passes its lists, which nobody records into now.
             let front = unsafe { &mut (*l.cast_mut().cast::<List>()).thin };
             front.close();
+            if !front.submitted
+                && let Some(stats) = &front.direct_stats
+            {
+                stats.submitted();
+            }
             front.submitted = true;
             front.recording.clone()
         })
@@ -432,6 +609,14 @@ pub(crate) fn line(frames: f64) {
         CHUNKS.swap(0, Relaxed) as f64 / frames,
         s[3]
     );
+    if !matches!(direct_mode(), DirectMode::Off) {
+        let [recordings, eligible, direct, calls, fixed_candidates, native_fixed, compat_forward, serialized_fallback, words_avoided] =
+            DIRECT_TOTALS.each_ref().map(|total| total.swap(0, Relaxed));
+        tracing::info!(
+            recordings, eligible, direct, calls, fixed_candidates, native_fixed, compat_forward,
+            serialized_fallback, words_avoided, "thin direct recording work since last report"
+        );
+    }
 }
 
 #[inline]
@@ -457,6 +642,9 @@ pub(crate) fn for_external(this: This) -> Option<This> {
     }
     front.hand_over();
     let recording = front.recording.as_ref()?;
+    if let Some(stats) = front.direct_stats.as_mut() {
+        stats.external = true;
+    }
     let mut inner = held(&recording.inner);
     if inner.scheduled {
         inner.waiting_for_back = true;
@@ -499,7 +687,13 @@ macro_rules! plain {
         #[repr(u64)]
         enum Plain { $($op),* , END }
         $(extern "system" fn $name(this: This $(, $a: $t)*) {
-            front(this).put(Plain::$op as u64, &[$(Word::word($a)),*]);
+            let f = front(this);
+            let words = 1 $(+ { let _ = stringify!($a); 1 })*;
+            if let Some(back) = f.forward(Plain::$op as u64, words) {
+                $was(back $(, $a)*);
+            } else {
+                f.put(Plain::$op as u64, &[$(Word::word($a)),*]);
+            }
         })*
         /// Whether `op` was one of them; done on `list`.
         #[inline]
@@ -650,17 +844,37 @@ extern "system" fn barrier(this: This, count: u32, barriers: *const Barrier) -> 
 extern "system" fn barrier_groups(this: This, count: u32, _groups: *const u8) {
     front(this).put(BARRIER_GROUPS, &[u64::from(count)]);
 }
+#[inline]
+fn native_fixed(op: u64) -> bool {
+    matches!(op, VIEWPORTS | SCISSORS | BLEND_FACTOR) || op == Plain::STENCIL_REF as u64
+}
+
 extern "system" fn viewports(this: This, count: u32, items: *const D3D12_VIEWPORT) {
     let count = if items.is_null() { 0 } else { count };
-    front(this).put_with(VIEWPORTS, &[u64::from(count)], &[bytes_of(items, count as usize)]);
+    let f = front(this);
+    if let Some(back) = f.forward(VIEWPORTS, 2 + size_of::<D3D12_VIEWPORT>() * count as usize / 8) {
+        state::viewports(back, count, items);
+    } else {
+        f.put_with(VIEWPORTS, &[u64::from(count)], &[bytes_of(items, count as usize)]);
+    }
 }
 extern "system" fn scissors(this: This, count: u32, items: *const RECT) {
     let count = if items.is_null() { 0 } else { count };
-    front(this).put_with(SCISSORS, &[u64::from(count)], &[bytes_of(items, count as usize)]);
+    let f = front(this);
+    if let Some(back) = f.forward(SCISSORS, 2 + size_of::<RECT>() * count as usize / 8) {
+        state::scissors(back, count, items);
+    } else {
+        f.put_with(SCISSORS, &[u64::from(count)], &[bytes_of(items, count as usize)]);
+    }
 }
 extern "system" fn blend_factor(this: This, factor: *const [f32; 4]) {
     let given = !factor.is_null();
-    front(this).put_with(BLEND_FACTOR, &[u64::from(given)], &[bytes_of(factor, usize::from(given))]);
+    let f = front(this);
+    if let Some(back) = f.forward(BLEND_FACTOR, 2 + 2 * usize::from(given)) {
+        state::blend_factor(back, factor);
+    } else {
+        f.put_with(BLEND_FACTOR, &[u64::from(given)], &[bytes_of(factor, usize::from(given))]);
+    }
 }
 extern "system" fn heaps(this: This, count: u32, items: *const This) {
     let count = if items.is_null() { 0 } else { count };
@@ -780,6 +994,12 @@ extern "system" fn copy_texture_region_x(
 
 /// Makes the calls of a stream on `list`: how many, and whether the last one
 /// closed it. Once `left` says so only what must not be lost is done.
+fn reset_back(list: This, pipeline: This) {
+    // The thin translator, like the console list, only tests that it is non-null.
+    let allocator: This = std::ptr::NonNull::<u64>::dangling().as_ptr().cast_const().cast();
+    super::reset(list, allocator, pipeline);
+}
+
 fn translate(list: This, stream: &[u64], left: impl Fn() -> bool) -> (u64, bool) {
     let (mut i, mut calls, mut closed) = (0, 0, false);
     let mut skip = left();
@@ -807,11 +1027,7 @@ fn translate(list: This, stream: &[u64], left: impl Fn() -> bool) -> (u64, bool)
         }
         let n = w.first().map_or(0, |&n| n as usize);
         match op {
-            RESET => {
-                // (Only whether there is an allocator is looked at.)
-                let allocator: This = std::ptr::NonNull::<u64>::dangling().as_ptr().cast_const().cast();
-                super::reset(list, allocator, w[0] as This);
-            }
+            RESET => reset_back(list, w[0] as This),
             CLOSE => {
                 super::close(list);
                 closed = true;
@@ -961,6 +1177,23 @@ mod tests {
 
     /// Every method of the tables that records is written down too: what is
     /// left in both tables alike records nothing.
+    #[test]
+    fn direct_history_requires_a_short_recording_with_fixed_function_calls() {
+        let mut stats = DirectStats::default();
+        stats.account(RESET, 2);
+        stats.account(Plain::DRAW_INDEXED as u64, 6);
+        assert!(!stats.short_fixed());
+        stats.account(SCISSORS, CHUNK - 3 - 6);
+        stats.account(CLOSE, 1);
+        assert!(stats.short_fixed());
+        assert_eq!((stats.calls, stats.fixed), (2, 1));
+        stats.external = true;
+        assert!(!stats.short_fixed());
+        stats.external = false;
+        stats.account(Plain::TOPOLOGY as u64, 2);
+        assert!(!stats.short_fixed());
+    }
+
     #[test]
     fn every_recording_method_is_written_down() {
         const NOTHING: [usize; 16] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 28, 29, 33, 34, 73, 99, 124];
