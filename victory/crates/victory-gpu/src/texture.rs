@@ -581,6 +581,17 @@ pub(crate) fn idle_ms(over: Option<u64>, computed: u64) -> u64 {
     over.map_or(computed, |ms| ms.max(2_000))
 }
 
+fn staging_sweep_unlock() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var_os("VICTORY_STAGING_SWEEP_UNLOCK").is_some_and(|v| v == "1");
+        if on {
+            tracing::info!("texture staging sweep releases the map before writing the trail");
+        }
+        on
+    })
+}
+
 /// Lets go of the staging buffers no list recorded a use of for `IDLE_MS`
 /// and `IDLE_FRAMES` frames and no list holds: a staging buffer is system memory the size of its
 /// texture, kept so that an unchanged texture is not uploaded again, and
@@ -590,10 +601,11 @@ pub(crate) fn idle_ms(over: Option<u64>, computed: u64) -> u64 {
 /// Called before a submission starts, by the thread that submits.
 pub(crate) fn let_go_idle() {
     use std::sync::atomic::Ordering::Relaxed;
+    let unlock = staging_sweep_unlock();
     let emergency = crate::host::emergency_pressure();
     let idle_frames = if emergency { 1 } else { 4 };
-    let mut map = STAGING.lock().unwrap_or_else(|e| e.into_inner());
-    let Some(map) = map.as_mut() else {
+    let mut staging = STAGING.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(map) = staging.as_mut() else {
         return;
     };
     if map.is_empty() {
@@ -619,6 +631,11 @@ pub(crate) fn let_go_idle() {
         }
         keep
     });
+    // Drop each evicted staging buffer before a miss can recreate it. The
+    // trail only uses the totals and may stall on paging or the trail lock.
+    if unlock {
+        drop(staging);
+    }
     if went > 0 {
         crate::host::trail(|| format!("sweep: {went} staging buffers of textures let go ({} KiB), held by no list", bytes >> 10));
     }
