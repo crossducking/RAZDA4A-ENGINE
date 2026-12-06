@@ -5202,10 +5202,12 @@ impl Shadow {
             }
             std::env::var_os("VICTORY_SAFE_DIFF_SEND").is_none_or(|v| v != "0")
         });
-        enabled
-            && self.len >= (256 << 10)
-            && !self.written.load(Ordering::Relaxed)
-            && !self.has_uav_view.load(Ordering::Relaxed)
+        enabled && self.len >= (256 << 10) && self.shader_read_only()
+    }
+
+    /// Excludes indirect writes through UAV descriptors as well as explicit writes.
+    pub(crate) fn shader_read_only(&self) -> bool {
+        !self.written() && !self.has_uav_view.load(Ordering::Relaxed)
     }
 
     /// `bytes` were put into title memory at `address`, and the submission

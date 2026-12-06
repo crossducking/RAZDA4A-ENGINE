@@ -4947,6 +4947,7 @@ mod panel;
 mod place;
 pub(crate) mod rec;
 mod send;
+mod sparse;
 mod upq;
 pub(crate) use send::{goes_as_words, words_under};
 #[cfg(feature = "diagnostics")]
@@ -5644,7 +5645,7 @@ impl Host {
     /// `relay`).
     /// `picked`: ranges that may be written too, and ranges to look at
     /// (`crate::picked`).
-    fn card_before(&self, declared: &[Declared], picked: &crate::picked::Ranges, flown: bool) -> Option<CardPlan> {
+    fn card_before(&self, declared: &[Declared], picked: &crate::picked::Ranges, flown: bool, _batch: &Batch) -> Option<CardPlan> {
         use std::sync::Arc;
         let mut probe = crate::submit_probe::Span::new("card_setup");
         if !crate::shadow::cards() {
@@ -5671,6 +5672,8 @@ impl Host {
         let gathering = crate::timeline::span("copies in the card's memory: what changed");
         probe.next("dirty");
         let mut dirty = crate::shadow::card_dirty(sent_as);
+        #[cfg(feature = "diagnostics")]
+        sparse::record(&_batch.measured_gaps, &dirty);
         gathering.end();
         if let Some(t0) = setup_start {
             crate::phase2_prof::record_time(crate::phase2_prof::t::CB_SETUP, t0.elapsed().as_micros() as u64);
@@ -7399,7 +7402,7 @@ impl Host {
         let card = {
             copies.next("card_before");
             let _p2_cb = crate::phase2_prof::span(crate::phase2_prof::t::SUB_CARD_BEFORE);
-            self.card_before(&declared, &picked, flown)
+            self.card_before(&declared, &picked, flown, &batch)
         };
         copies.next("placed");
         // The sends are taken: from here on the references hold what the
@@ -9791,6 +9794,10 @@ struct Batch {
     /// Copies (by address) brought up to date ahead of the steps, and the
     /// range (from, to) ([`Batch::refresh_ahead`]).
     ahead: ByCopy<(usize, usize)>,
+    // Optional second covered interval. Never cache the gap as refreshed.
+    ahead_tail: ByCopy<(usize, usize)>,
+    #[cfg(feature = "diagnostics")]
+    measured_gaps: sparse::Gaps,
     /// Hot 1-slot cache for the most recently hit `(copy_key, from, to)` in `ahead`,
     /// avoiding repeated HashMap lookups for consecutive `Step::Refresh` on the 174 MB heap.
     last_ahead: (usize, usize, usize),
@@ -9889,6 +9896,7 @@ const WIDE_PLAN_STEPS: usize = 4096;
 /// One list's part of [`front_spans`] (renderer port #6, [`list_front`]).
 #[derive(Default)]
 struct ListFront {
+    hints: sparse::Hints,
     /// The copies it touches, in the order of their first touch, each with
     /// the span its refreshes cover before the list's first write of it by
     /// shaders (`usize::MAX, 0`: none) and whether it writes it: what
@@ -9906,15 +9914,25 @@ fn list_front(steps: &[Step], textures: bool) -> ListFront {
     let mut shadows: Vec<(usize, std::sync::Arc<crate::shadow::Shadow>)> = Vec::new();
     let mut staged: Vec<std::sync::Arc<crate::texture::Staging>> = Vec::new();
     let mut refreshed: ByCopy<()> = ByCopy::default();
+    let sparse = sparse::enabled() || sparse::measuring();
+    let mut hints = sparse::Hints::default();
     let touches = steps.iter().filter_map(|step| match step {
         Step::Refresh(shadow, from, len) => {
             let key = std::sync::Arc::as_ptr(shadow) as usize;
+            if sparse {
+                hints.observe(shadow, Some((*from, *from + *len)));
+            }
             if refreshed.insert(key, ()).is_none() {
                 shadows.push((key, shadow.clone()));
             }
             Some(Touch::Refresh(key, *from, *from + *len))
         }
-        Step::GpuWrite(shadow, ..) => Some(Touch::Write(std::sync::Arc::as_ptr(shadow) as usize)),
+        Step::GpuWrite(shadow, ..) => {
+            if sparse {
+                hints.observe(shadow, None);
+            }
+            Some(Touch::Write(std::sync::Arc::as_ptr(shadow) as usize))
+        }
         Step::Texture(upload) if textures => {
             staged.push(upload.staging.clone());
             None
@@ -9922,7 +9940,7 @@ fn list_front(steps: &[Step], textures: bool) -> ListFront {
         _ => None,
     });
     let copies = fold_touches(touches);
-    ListFront { copies, shadows, textures: staged }
+    ListFront { copies, shadows, textures: staged, hints }
 }
 
 /// Touches of one list, per copy in the order of their first touch: the span
@@ -9990,17 +10008,18 @@ fn join_keys<'a>(lists: impl Iterator<Item = &'a [(usize, usize, usize, bool)]>,
 }
 
 /// [`join_keys`] of the lists' parts, with their copies.
-fn join_fronts<F: std::borrow::Borrow<ListFront>>(fronts: &[F], parts: &[usize]) -> Vec<(std::sync::Arc<crate::shadow::Shadow>, usize, usize)> {
+fn join_fronts<F: std::borrow::Borrow<ListFront>>(fronts: &[F], parts: &[usize]) -> sparse::Plan {
     let mut shadows: ByCopy<std::sync::Arc<crate::shadow::Shadow>> = ByCopy::default();
     for front in fronts {
         for (key, shadow) in &front.borrow().shadows {
             shadows.entry(*key).or_insert_with(|| shadow.clone());
         }
     }
-    join_keys(fronts.iter().map(|f| f.borrow().copies.as_slice()), parts)
+    let spans = join_keys(fronts.iter().map(|f| f.borrow().copies.as_slice()), parts)
         .into_iter()
         .filter_map(|(key, from, to)| Some((shadows.remove(&key)?, from, to)))
-        .collect()
+        .collect();
+    sparse::Plan::joined(fronts, parts, spans)
 }
 
 #[cfg(test)]
@@ -10209,6 +10228,14 @@ impl Batch {
             self.last_ahead = (key, from, to);
             return;
         }
+        if !self.ahead_tail.is_empty()
+            && let Some(&(from, to)) = self.ahead_tail.get(&key)
+            && from <= address && end <= to
+        {
+            crate::phase2_prof::inc(crate::phase2_prof::c::BADD_HIT_AHEAD);
+            self.last_ahead = (key, from, to);
+            return;
+        }
         crate::phase2_prof::inc(crate::phase2_prof::c::BADD_PUSHED);
         match self.index.get(&key) {
             Some(&at) => {
@@ -10230,6 +10257,7 @@ impl Batch {
         let key = std::sync::Arc::as_ptr(shadow) as usize;
         if !self.front {
             self.ahead.remove(&key);
+            self.ahead_tail.remove(&key);
             if self.last_ahead.0 == key {
                 self.last_ahead = (0, 0, 0);
             }
@@ -10287,6 +10315,7 @@ impl Batch {
     fn title_written(&mut self) {
         self.flush();
         self.ahead.clear();
+        self.ahead_tail.clear();
         self.last_ahead = (0, 0, 0);
         self.textures.clear();
     }
@@ -10389,21 +10418,35 @@ impl Batch {
             .into_iter()
             .filter_map(|(key, from, to)| Some((copies.remove(&key)?, from, to)))
             .collect();
-        self.refresh_spans(spans, due, planning);
+        self.refresh_spans(sparse::Plan::full(spans), due, planning);
     }
 
     /// The rest of [`Batch::refresh_front`]: `spans` brought up to date in
     /// front, and the textures `due`.
     fn refresh_spans(
         &mut self,
-        spans: Vec<(std::sync::Arc<crate::shadow::Shadow>, usize, usize)>,
+        plan: sparse::Plan,
         due: Vec<std::sync::Arc<crate::texture::Staging>>,
         planning: crate::timeline::Span,
     ) {
         planning.end();
+        let sparse::Plan { spans, mut gaps } = plan;
+        #[cfg(feature = "diagnostics")]
+        if sparse::measuring() {
+            self.measured_gaps.clone_from(&gaps);
+        }
+        if !sparse::enabled() {
+            gaps.clear();
+        }
         self.front = true;
         for (shadow, from, to) in &spans {
-            self.ahead.insert(std::sync::Arc::as_ptr(shadow) as usize, (*from, *to));
+            let key = std::sync::Arc::as_ptr(shadow) as usize;
+            if let Some(&(lo, hi)) = gaps.get(&key) {
+                self.ahead.insert(key, (*from, lo));
+                self.ahead_tail.insert(key, (hi, *to));
+            } else {
+                self.ahead.insert(key, (*from, *to));
+            }
         }
         #[cfg(feature = "diagnostics")]
         {
@@ -10450,7 +10493,13 @@ impl Batch {
                 return;
             }
             let _p2_rfb = crate::phase2_prof::span(crate::phase2_prof::t::RF_BUF_UPD);
-            Self::update(shadow, *from, *to);
+            // Keep both updates on one worker. Shadow owns one write-watch history.
+            if let Some(&(lo, hi)) = gaps.get(&(std::sync::Arc::as_ptr(shadow) as usize)) {
+                Self::update(shadow, *from, lo);
+                Self::update(shadow, hi, *to);
+            } else {
+                Self::update(shadow, *from, *to);
+            }
         });
         if ahead {
             crate::watch::ask_ahead_done();
