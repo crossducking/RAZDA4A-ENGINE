@@ -1468,7 +1468,7 @@ impl TlsViewsCache {
 }
 
 /// Fast lock-free decode for inline constant buffer view records, avoiding
-/// `LIST_VIEWS` HashMap probes and `view_at()` dispatch when `PORT_CBV=0`.
+/// `LIST_VIEWS` HashMap probes and `view_at()` dispatch for CBV snapshots.
 #[inline]
 pub(crate) fn inline_constant(words: [u32; 3]) -> Option<(u64, u32)> {
     if words[0] == VIEW_TAG
@@ -2516,7 +2516,9 @@ mod tests {
             for size in [0u32, 1, 255, 256, 4000, (1 << 14) - 1, 1 << 14, 65536, (1 << 22) - 256] {
                 let [i, generation] = constant_words(address, size).expect("fits");
                 assert_eq!(generation >> KIND_SHIFT, CONSTANT);
-                assert_eq!(view_at(i, generation), Some(View::Constant(address, size)), "{address:#x} {size}");
+                let record = [VIEW_TAG, i, generation];
+                assert_eq!(view_from_words(record), Some(View::Constant(address, size)), "{address:#x} {size}");
+                assert_eq!(inline_constant(record), Some((address, size)), "{address:#x} {size}");
             }
         }
         assert_eq!(constant_words(top + 1, 256), None, "an address past 47 bits");
@@ -2526,6 +2528,22 @@ mod tests {
         assert_ne!(constant_words(0x1000, 256), constant_words(0x1000, 512));
         assert_ne!(constant_words(0x1000, 256), constant_words(0x1100, 256));
         assert_ne!(constant_words(0x1000, 1 << 14), constant_words(0x1000, 64));
+    }
+
+    #[test]
+    fn inline_constant_decode_leaves_other_records_to_the_table_path() {
+        assert_eq!(inline_constant([0; 3]), None);
+        let [i, generation] = constant_words(0x1010, 384).unwrap();
+        assert_eq!(inline_constant([0, i, generation]), None);
+
+        let view = View::Constant(0x1010, (1 << 14) + 1);
+        let [i, generation] = words_for(view.clone());
+        let entry = [VIEW_TAG, i, generation];
+        assert_eq!(inline_constant(entry), None);
+        assert_eq!(view_from_words(entry), Some(view));
+
+        let [i, generation] = placed_words(0, 0x2000);
+        assert_eq!(inline_constant([VIEW_TAG, i, generation]), None);
     }
 
     /// The leak of run 65: a title that writes constant buffer views and

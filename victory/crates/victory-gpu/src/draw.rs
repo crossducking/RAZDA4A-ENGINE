@@ -14,7 +14,7 @@ use victory_shader::resource::RootIndexedView;
 use victory_shader::{ResourceType, RootType, UsedResource};
 
 use crate::descriptor::View;
-use crate::descriptor::host::TextureRecheck;
+use crate::descriptor::host::{HostHeap, TextureRecheck};
 use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::Direct3D::{
     D3D_PRIMITIVE_TOPOLOGY, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST,
@@ -72,6 +72,39 @@ fn stage3_direct_cbv() -> bool {
             && (std::env::var_os("VICTORY_PORT_CONSTANTS").is_some_and(|v| v == "1")
                 || std::env::var_os("VICTORY_STAGE3_UMA_SECTIONS").is_some_and(|v| v == "1"))
     })
+}
+
+/// Opt in to decoding inline CBVs directly when every table CBV is snapshotted.
+fn raw_snapshot_inline_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        if std::env::var_os("VICTORY_RAW_SNAPSHOT_INLINE").is_none_or(|v| v != "1")
+            || !crate::port_cbv::on()
+            || !crate::port::on()
+            || stage3_direct_cbv()
+            || stage3_sparse_tables()
+        {
+            return false;
+        }
+        // A ListViews entry made during an on phase could survive into an off phase.
+        #[cfg(feature = "diagnostics")]
+        if crate::ab::bit("VICTORY_PORT_CBV_PLACE").is_some() {
+            return false;
+        }
+        !crate::port_cbv::in_place_on()
+            && std::env::var_os("VICTORY_PORT_CBV_SHADOW").is_none_or(|v| v == "0")
+    })
+}
+
+static RAW_SNAPSHOT_INLINE_TABLES: AtomicU64 = AtomicU64::new(0);
+static RAW_SNAPSHOT_INLINE_CBVS: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn log_raw_snapshot_inline() {
+    if raw_snapshot_inline_on() {
+        let tables = RAW_SNAPSHOT_INLINE_TABLES.swap(0, Ordering::Relaxed);
+        let cbvs = RAW_SNAPSHOT_INLINE_CBVS.swap(0, Ordering::Relaxed);
+        tracing::info!(tables, cbvs, "inline raw CBV snapshots in completed lists");
+    }
 }
 
 fn stage3_lazy_sweep() -> bool {
@@ -567,6 +600,9 @@ pub(crate) struct State {
     /// Per-list 4 KiB page dedup for direct shadow CBV refreshes (`port_cbv`).
     cbv_refresh_epoch: (u64, u64),
     cbv_pages: std::collections::HashSet<(usize, u64), std::hash::BuildHasherDefault<crate::host::AddressHash>>,
+    /// Raw inline snapshots recorded successfully since the last submission.
+    raw_snapshot_inline_tables: u64,
+    raw_snapshot_inline_cbvs: u64,
     /// The dynamic slots the list holds: title heap, first, count; given
     /// back when the list has run, is reset or released.
     dynamic: Vec<(usize, u32, u32)>,
@@ -644,6 +680,12 @@ impl State {
         if self.tables_gone {
             static ONCE: std::sync::Once = std::sync::Once::new();
             ONCE.call_once(|| tracing::warn!("a list ran again after its descriptor tables were given back"));
+        }
+        if self.raw_snapshot_inline_cbvs != 0 {
+            let tables = std::mem::take(&mut self.raw_snapshot_inline_tables);
+            let cbvs = std::mem::take(&mut self.raw_snapshot_inline_cbvs);
+            RAW_SNAPSHOT_INLINE_TABLES.fetch_add(tables, Ordering::Relaxed);
+            RAW_SNAPSHOT_INLINE_CBVS.fetch_add(cbvs, Ordering::Relaxed);
         }
         self.dynamic_slab = None;
         if !self.dynamic.is_empty() {
@@ -5069,6 +5111,28 @@ impl State {
         None
     }
 
+    #[inline]
+    fn snapshot_table_cbv(
+        list: &HostList,
+        host: &HostHeap,
+        heap_ptr: usize,
+        index: u32,
+        address: u64,
+        size: u32,
+    ) -> bool {
+        crate::phase2_prof::inc(crate::phase2_prof::c::CBV_OK_COPY);
+        crate::phase2_prof::inc_by(crate::phase2_prof::c::CBV_OK_COPY_BYTES, u64::from(size));
+        let Some((buffer, base, offset, to)) = list.scratch_cbv(u64::from(size)) else {
+            host.make_null(index);
+            return false;
+        };
+        // The slot lets card_steps redirect the fill and update both the CBV and
+        // its raw twin when an earlier GPU write supplies the data.
+        list.defer_constants(to, address as *const u8, size as usize, (heap_ptr, index));
+        host.constant_at_known(index, &buffer, base + offset, offset, size);
+        true
+    }
+
     /// The descriptors a shader reads through tables. Tables holding a
     /// constant buffer are made afresh for the draw in dynamic slots, with
     /// the constant data copied to upload memory when the list is
@@ -5502,6 +5566,8 @@ impl State {
             let list_views = crate::descriptor::host::list_views();
             let port_cbv_on = crate::port_cbv::on();
             let direct_cbv_on = stage3_direct_cbv();
+            // Template hits queue the CBV fills before checking the other views' readiness.
+            // Raw snapshots keep the original relative order of those operations.
             let can_template = !sparse && !port_cbv_on && list_views && n <= 64;
             let title_first = heap.index(table).filter(|first| first + n <= host.count());
             // The table and what its entries hold (record words). Cache up to
@@ -5710,14 +5776,7 @@ impl State {
                                 let _p2_cbv = crate::phase2_prof::span(crate::phase2_prof::t::DRAW_CBV_DEFER);
                                 crate::phase2_prof::inc(crate::phase2_prof::c::CBV_SEEN_FALLBACK);
                                 crate::phase2_prof::inc(crate::phase2_prof::c::CBV_FAIL_PORT_OFF);
-                                crate::phase2_prof::inc(crate::phase2_prof::c::CBV_OK_COPY);
-                                crate::phase2_prof::inc_by(crate::phase2_prof::c::CBV_OK_COPY_BYTES, u64::from(size));
-                                let Some((buffer, base, offset, to)) = list.scratch_cbv(u64::from(size)) else {
-                                    host.make_null(index);
-                                    continue;
-                                };
-                                list.defer_constants(to, address as *const u8, size as usize, (heap_ptr, index));
-                                host.constant_at_known(index, &buffer, base + offset, offset, size);
+                                Self::snapshot_table_cbv(list, host, heap_ptr, index, address, size);
                             }
                             TemplateSlot::Listed { wkey, at, main, twin, texture } => {
                                 host.copy_template_listed(index, main, twin, &mut copy_batch);
@@ -5859,6 +5918,8 @@ impl State {
             let mut miss_ro_ready = [0u64; 4];
             let mut miss_depth = [0u64; 4];
             let mut new_kept = Vec::new();
+            let raw_snapshot_inline = port_cbv_on && raw_snapshot_inline_on();
+            let mut raw_snapshot_inline_slots = 0;
             crate::descriptor::host::with_list_views(recording, |mut lv_opt| {
             for iter_i in 0..total_iters {
                 let k = if sparse { active_slots[iter_i as usize] } else { iter_i };
@@ -5881,9 +5942,9 @@ impl State {
                     }
                     continue;
                 }
-                // Fast path when `PORT_CBV=0`: inline constant views never live
-                // in `ListViews`, so skip the TLS HashMap miss + double `view_at`.
-                if !port_cbv_on
+                // ListViews only caches CBVs when placement can succeed. Decode
+                // inline snapshot records here in the original slot order.
+                if (!port_cbv_on || raw_snapshot_inline)
                     && let Some((address, size)) = crate::descriptor::inline_constant(words)
                 {
                     if tpl_valid {
@@ -5905,16 +5966,16 @@ impl State {
                     }
                     let _p2_cbv = crate::phase2_prof::span(crate::phase2_prof::t::DRAW_CBV_DEFER);
                     crate::phase2_prof::inc(crate::phase2_prof::c::CBV_SEEN_FALLBACK);
-                    crate::phase2_prof::inc(crate::phase2_prof::c::CBV_FAIL_PORT_OFF);
-                    crate::phase2_prof::inc(crate::phase2_prof::c::CBV_OK_COPY);
-                    crate::phase2_prof::inc_by(crate::phase2_prof::c::CBV_OK_COPY_BYTES, u64::from(size));
-                    let Some((buffer, base, offset, to)) = list.scratch_cbv(u64::from(size)) else {
-                        host.make_null(index);
-                        continue;
-                    };
-                    let slot = (heap_ptr, index);
-                    list.defer_constants(to, address as *const u8, size as usize, slot);
-                    host.constant_at_known(index, &buffer, base + offset, offset, size);
+                    crate::phase2_prof::inc(if port_cbv_on {
+                        crate::phase2_prof::c::CBV_FAIL_PLACE_OFF
+                    } else {
+                        crate::phase2_prof::c::CBV_FAIL_PORT_OFF
+                    });
+                    if Self::snapshot_table_cbv(list, host, heap_ptr, index, address, size)
+                        && raw_snapshot_inline
+                    {
+                        raw_snapshot_inline_slots += 1;
+                    }
                     continue;
                 }
                 // A view this list has made before: its descriptor copied in a
@@ -6152,15 +6213,7 @@ impl State {
                             }
                         }
                         let _p2_cbv = crate::phase2_prof::span(crate::phase2_prof::t::DRAW_CBV_DEFER);
-                        crate::phase2_prof::inc(crate::phase2_prof::c::CBV_OK_COPY);
-                        crate::phase2_prof::inc_by(crate::phase2_prof::c::CBV_OK_COPY_BYTES, u64::from(size));
-                        let Some((buffer, base, offset, to)) = list.scratch_cbv(u64::from(size)) else {
-                            host.make_null(index);
-                            continue;
-                        };
-                        let slot = (heap_ptr, index);
-                        list.defer_constants(to, address as *const u8, size as usize, slot);
-                        host.constant_at_known(index, &buffer, base + offset, offset, size);
+                        Self::snapshot_table_cbv(list, host, heap_ptr, index, address, size);
                     }
                     Some(view) => {
                         {
@@ -6202,6 +6255,10 @@ impl State {
                 }
             }
             });
+            if raw_snapshot_inline_slots != 0 {
+                self.raw_snapshot_inline_tables += 1;
+                self.raw_snapshot_inline_cbvs += raw_snapshot_inline_slots;
+            }
             if !new_kept.is_empty() {
                 self.list_kept.append(&mut new_kept);
             }
@@ -7585,7 +7642,60 @@ fn staging_budget_per_frame(vram_budget: Option<u64>) -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use super::{next_texture_recheck, staging_budget_per_frame};
+    use super::{next_texture_recheck, raw_snapshot_inline_on, staging_budget_per_frame};
+
+    #[test]
+    fn raw_snapshot_inline_switch_requires_a_fixed_snapshot_mode() {
+        const EXPECTED: &str = "VICTORY_TEST_RAW_SNAPSHOT_INLINE_EXPECTED";
+        if let Some(expected) = std::env::var_os(EXPECTED) {
+            assert_eq!(raw_snapshot_inline_on(), expected == "1");
+            return;
+        }
+
+        let snapshot = [
+            ("VICTORY_RAW_SNAPSHOT_INLINE", "1"),
+            ("VICTORY_PORT_CBV", "1"),
+            ("VICTORY_PORT_CONSTANTS", "1"),
+            ("VICTORY_PORT_CBV_PLACE", "0"),
+            ("VICTORY_PORT_CBV_SHADOW", "0"),
+            ("VICTORY_STAGE3_DIRECT_CBV", "0"),
+            ("VICTORY_STAGE3_SPARSE_TABLES", "0"),
+        ];
+        let cases = [
+            (None, true),
+            (Some(("VICTORY_RAW_SNAPSHOT_INLINE", "0")), false),
+            (Some(("VICTORY_PORT_CBV", "0")), false),
+            (Some(("VICTORY_PORT_CONSTANTS", "0")), false),
+            (Some(("VICTORY_PORT_CBV_PLACE", "1")), false),
+            (Some(("VICTORY_PORT_CBV_SHADOW", "2")), false),
+            (Some(("VICTORY_STAGE3_DIRECT_CBV", "1")), false),
+            (Some(("VICTORY_STAGE3_SPARSE_TABLES", "1")), false),
+            #[cfg(feature = "diagnostics")]
+            (Some(("VICTORY_AB", "5,VICTORY_PORT_CBV_PLACE")), false),
+        ];
+        for (change, expected) in cases {
+            // A fresh process reads the real switches and their OnceLocks once.
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+            child
+                .args([
+                    "--exact",
+                    "draw::tests::raw_snapshot_inline_switch_requires_a_fixed_snapshot_mode",
+                ])
+                .envs(snapshot)
+                .env_remove("VICTORY_AB")
+                .env(EXPECTED, if expected { "1" } else { "0" });
+            if let Some((name, value)) = change {
+                child.env(name, value);
+            }
+            let result = child.output().unwrap();
+            let stdout = String::from_utf8_lossy(&result.stdout);
+            let stderr = String::from_utf8_lossy(&result.stderr);
+            assert!(
+                result.status.success() && stdout.contains("1 passed"),
+                "{change:?}: {stdout}\n{stderr}"
+            );
+        }
+    }
 
     #[test]
     fn only_previously_changed_textures_keep_the_final_recheck_interval() {
