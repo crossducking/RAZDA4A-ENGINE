@@ -228,6 +228,7 @@ struct Copy {
 /// Where a submission's bytes are taken to.
 pub(super) struct Own {
     memory: Memory,
+    scatter: Option<&'static Pass>,
     copies: Vec<Copy>,
     /// Bytes of memory used.
     used: u64,
@@ -281,7 +282,6 @@ fn plan_copy<'a>(
 /// memory for zero-staging direct VRAM windows).
 pub(super) fn take(host: &Host, dirty: &[(std::sync::Arc<Shadow>, Vec<(usize, usize)>)]) -> Option<Own> {
     let began = std::time::Instant::now();
-    pass(host)?;
     // Runs of whole words of the copy: only those are pairs. (A byte beside
     // them in a word may be the card's.)
     let mut at = 0u64;
@@ -292,13 +292,11 @@ pub(super) fn take(host: &Host, dirty: &[(std::sync::Arc<Shadow>, Vec<(usize, us
         let from = if direct { shadow.span().0 as usize } else { shadow.card_data() as usize };
         copies.push(plan_copy(from, direct, ranges, &mut at, &mut work));
     }
-    if at == 0 {
-        return None;
-    }
-    let memory = {
+    let (memory, scatter) = upload::snapshot(at, !work.is_empty(), || pass(host), |size| {
         let _p2_sm = crate::phase2_prof::span(crate::phase2_prof::t::SEND_MEM);
-        memory(host, at)?
-    };
+        memory(host, size)
+    })
+    .unwrap_or_else(|why| fail(format_args!("could not snapshot {at} bytes for upload: {why}")))?;
     let mut moves: Vec<(usize, usize, usize)> = Vec::new();
     let mut direct_moves: Vec<(usize, usize, usize)> = Vec::new();
     for ((shadow, _), copy) in dirty.iter().zip(&copies) {
@@ -406,7 +404,7 @@ pub(super) fn take(host: &Host, dirty: &[(std::sync::Arc<Shadow>, Vec<(usize, us
             "send::take 15s summary"
         );
     }
-    Some(Own { memory, copies, used: at })
+    Some(Own { memory, scatter, copies, used: at })
 }
 
 impl Own {
@@ -418,7 +416,6 @@ impl Own {
     /// An open list of ours, whose compute state is set anew behind this.
     pub(super) unsafe fn record(
         &self,
-        host: &Host,
         list: &ID3D12GraphicsCommandList,
         dirty: &[(std::sync::Arc<Shadow>, Vec<(usize, usize)>)],
         looked: impl Fn(&Shadow) -> bool,
@@ -455,9 +452,7 @@ impl Own {
             if !first.is_empty() {
                 list.ResourceBarrier(&first);
             }
-            if let Some(pass) = pass(host)
-                && self.copies.iter().any(|c| c.pairs.1 > 0)
-            {
+            if let Some(pass) = self.scatter {
                 list.SetComputeRootSignature(&pass.root);
                 list.SetPipelineState(&pass.pso);
                 list.SetComputeRootShaderResourceView(1, source.GetGPUVirtualAddress());

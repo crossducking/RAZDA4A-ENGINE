@@ -26,6 +26,13 @@ $suites = [ordered]@{
         'watch::tests::a_view_mapped_beside_a_guarded_one_makes_it_check_again'
         'watch::tests::a_write_told_at_one_view_is_reported_at_the_others'
         'watch::tests::bits_go_at_every_view'
+        'host::upload::tests::snapshot_requires_all_nonempty_inputs'
+        'host::upload::tests::empty_and_copy_only_uploads_skip_scatter'
+        'host::upload::tests::only_recording_failure_allows_fallback'
+        'host::upload::tests::wait_requires_one_successful_path'
+        'host::send::tests::kept_is_as_before_unless_asked'
+        'host::send::tests::single_scan_preserves_upload_layout'
+        'host::upq::tests::a_buffer_is_made_only_when_the_one_we_have_is_too_small'
     )
     'victory-hle' = @(
         'modules::xmem::tests::physical_pages_map_alias_and_unmap'
@@ -55,17 +62,27 @@ if ($env:OS -ne 'Windows_NT') { throw 'Requires Windows on stand 1' }
 if (!$env:CARGO_TARGET_DIR) { throw 'Set the shared CARGO_TARGET_DIR first' }
 $busyNames = @('victory','RAZDA4A_XEN','fold-pass','bary-pass','pass-trace','cargo','rustc','dotnet') + $OtherBusyNames
 $oldBacking = $env:VICTORY_FILE_PHYSICAL
+$oldLightRefresh = $env:VICTORY_LIGHT_REFRESH
 Push-Location (Join-Path $PSScriptRoot '..\victory')
 try {
-    $common = git rev-parse --path-format=absolute --git-common-dir
-    if ($LASTEXITCODE -or !$common) { throw 'Run from the project checkout' }
     $lock = $env:VICTORY_HEAVY_LOCK
-    if (!$lock) { $lock = Join-Path (Split-Path $common -Parent) 'heavy.lock' }
+    if ($lock) {
+        # IsPathRooted also accepts drive-relative paths on .NET Framework.
+        # Require a drive-qualified path or a UNC server/share/file path.
+        if ($lock -notmatch '^(?:[A-Za-z]:[\\/]|[\\/]{2}[^\\/]+[\\/][^\\/]+[\\/])') {
+            throw 'VICTORY_HEAVY_LOCK must be an absolute path to the verified shared lock'
+        }
+    } else {
+        $common = git rev-parse --path-format=absolute --git-common-dir
+        if ($LASTEXITCODE -or !$common) { throw 'Run from the project checkout or set VICTORY_HEAVY_LOCK' }
+        $lock = Join-Path (Split-Path $common -Parent) 'heavy.lock'
+    }
     $guard = [IO.FileStream]::new($lock, [IO.FileMode]::CreateNew, [IO.FileAccess]::ReadWrite,
         [IO.FileShare]::None, 4096, [IO.FileOptions]::DeleteOnClose)
     try {
         if (Get-Process -Name $busyNames -ErrorAction SilentlyContinue) { throw 'Stand busy' }
         $env:VICTORY_FILE_PHYSICAL = '0'
+        $env:VICTORY_LIGHT_REFRESH = '1'
         foreach ($pkg in $suites.Keys) {
             $names = $suites[$pkg]
             $cargoArgs = @('test', '--offline', '--locked', '--target', 'x86_64-pc-windows-msvc',
@@ -83,5 +100,6 @@ try {
     }
 } finally {
     $env:VICTORY_FILE_PHYSICAL = $oldBacking
+    $env:VICTORY_LIGHT_REFRESH = $oldLightRefresh
     Pop-Location
 }

@@ -676,13 +676,34 @@ mod tests {
         // so `resource::room()` never false-latches `!room` at 12.8/14.9 GB VRAM.
         assert_eq!(p16_16ram.texture_keep_percent, 86);
         assert_eq!(p16_16ram.texture_room_percent, 94);
-        assert_eq!(p16_16ram.card_windows_mb, 2816);
+        assert_eq!(p16_16ram.card_windows_mb, 2560);
         assert_eq!(p16_16ram.staging_nonlocal_cap_mb, 192);
         // 16 GB GPU on >=32 GB RAM unlocks ~90-94% of live DXGI VRAM (~13.2-14.2 GB)
         assert_eq!(p16_32ram.texture_keep_percent, 91);
         assert_eq!(p16_32ram.texture_room_percent, 95);
         assert!(p16_32ram.card_buffers_max_mb > 2560);
         assert!(p16_32ram.card_windows_mb >= 3584);
+
+        for (ram, shared_budget, series_s, windows_mb) in [
+            // Tight from host RAM alone, with an ample shared budget.
+            (16 * GIB, 16 * GIB, true, 2560),
+            (16 * GIB, 16 * GIB, false, 1792),
+            // Neither host RAM nor the shared budget is tight.
+            (32 * GIB, 16 * GIB, true, 3584),
+            (32 * GIB, 16 * GIB, false, 2560),
+            // A small shared budget alone selects tight despite 32 GiB RAM.
+            (32 * GIB, 7_473 * MIB, true, 2560),
+            (32 * GIB, 7_473 * MIB, false, 1792),
+        ] {
+            let policy = compute_vram_policy(
+                None, 16_253 * MIB, 15_450 * MIB, shared_budget, series_s, ram,
+            );
+            assert_eq!(policy.tier, VramTier::Gb16);
+            assert_eq!(
+                policy.card_windows_mb, windows_mb,
+                "ram={ram}, shared_budget={shared_budget}, series_s={series_s}",
+            );
+        }
     }
 
     #[test]

@@ -12,7 +12,7 @@ class Selection(unittest.TestCase):
         groups = re.findall(r"'(victory-\w+)' = @\((.*?)\n    \)", PLAN, re.S)
         suites = {pkg: re.findall(r"'([\w:]+)'", body) for pkg, body in groups}
         self.assertEqual({p: len(names) for p, names in suites.items()},
-                         {"victory-gpu": 21, "victory-hle": 3, "victory-pe": 4})
+                         {"victory-gpu": 28, "victory-hle": 3, "victory-pe": 4})
         warp = re.findall(r"\$suites\['victory-gpu'\] \+= '([\w:]+)'", PLAN)
         self.assertEqual(len(warp), 1)
         suites["victory-gpu"].extend(warp)

@@ -31,6 +31,8 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 use windows::Win32::Graphics::Direct3D12::*;
 
+use super::upload;
+
 /// Whether it is on now (`VICTORY_UP_QUEUE=1`, or its phase of `VICTORY_AB`).
 pub(super) fn on() -> bool {
     #[cfg(feature = "diagnostics")]
@@ -200,7 +202,7 @@ pub(super) unsafe fn send(
     // SAFETY: the slot's last submission has run (it came back with its
     // plan); the caller's for the buffers.
     let recorded = unsafe {
-        (|| -> windows::core::Result<()> {
+        (|| -> windows::core::Result<ID3D12CommandList> {
             slot.allocator.Reset()?;
             slot.list.Reset(&slot.allocator, None)?;
             let mut at = 0u64;
@@ -227,33 +229,43 @@ pub(super) unsafe fn send(
                 i += 1;
             }
             slot.list.Close()?;
-            q.queue.ExecuteCommandLists(&[Some(windows::core::Interface::cast(&slot.list)?)]);
-            q.sent += 1;
-            q.queue.Signal(&q.fence, q.sent)?;
-            Ok(())
+            windows::core::Interface::cast(&slot.list)
         })()
     };
-    if let Err(e) = recorded {
-        // (Nothing waits for a copy that was not sent.)
-        tracing::warn!(error = %e, "what goes up to copies in the card's memory could not go on the copy queue: as before");
-        q.free.push(slot);
-        STATS[3].fetch_add(1, Relaxed);
-        return None;
+    let sent = q.sent + 1;
+    // SAFETY: the closed list, live buffers and fence belong to this slot
+    // and queue. The lock keeps Execute and Signal in submission order.
+    let result = upload::submit(
+        recorded,
+        |list| unsafe { q.queue.ExecuteCommandLists(&[Some(list)]) },
+        || unsafe { q.queue.Signal(&q.fence, sent) },
+    );
+    match result {
+        Ok(()) => q.sent = sent,
+        Err(upload::Failure::NotSent(e)) => {
+            tracing::warn!(error = %e, "the upload could not go on the copy queue: using the drawing queue");
+            q.free.push(slot);
+            STATS[3].fetch_add(1, Relaxed);
+            return None;
+        }
+        Err(upload::Failure::Unconfirmed(e)) => {
+            super::fail(format_args!("upload copy queue Signal({sent}) failed after execution ({e})"));
+        }
     }
     let fence = q.fence.clone();
-    let sent = q.sent;
     // Release `QUEUE` before waiting/recording on the drawing queue so the
     // landing thread's `give_back` does not contend with submission recording.
     drop(guard);
     // SAFETY: a fence of ours that the copy queue signals.
     {
         let _p2_dw = crate::phase2_prof::span(crate::phase2_prof::t::CB_UPQ_DRAW_WAIT);
-        if let Err(e) = unsafe { drawing.Wait(&fence, sent) } {
-            // The drawing queue cannot be made to wait: wait here, so that
-            // what follows still finds the bytes.
-            tracing::warn!(error = %e, "the drawing queue could not wait for the up queue: waited on the CPU");
-            // SAFETY: as above; a null event waits until the value is reached.
-            let _ = unsafe { fence.SetEventOnCompletion(sent, windows::Win32::Foundation::HANDLE::default()) };
+        let ready = upload::wait(unsafe { drawing.Wait(&fence, sent) }, |e| {
+            tracing::warn!(error = %e, "the drawing queue could not wait for the up queue: waiting on the CPU");
+            // SAFETY: a null event waits synchronously for this fence value.
+            unsafe { fence.SetEventOnCompletion(sent, windows::Win32::Foundation::HANDLE::default()) }
+        });
+        if let Err((draw, cpu)) = ready {
+            super::fail(format_args!("upload fence {sent} could not be waited for by the drawing queue ({draw}) or CPU ({cpu})"));
         }
     }
     let mut at = 0u64;
