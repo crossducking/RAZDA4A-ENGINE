@@ -153,6 +153,27 @@ fn host_blend(blend: &D3D12_BLEND_DESC, targets: &D3D12_RT_FORMAT_ARRAY) -> D3D1
 }
 
 impl GraphicsState {
+    pub(super) fn speculative_geometry(&self) -> bool {
+        let count = self.targets.NumRenderTargets as usize;
+        count != 0
+            && count <= self.blend.RenderTarget.len()
+            && self.topology == D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE
+            && self.depth_format != DXGI_FORMAT_UNKNOWN
+            && self.depth.DepthEnable.as_bool()
+            && self.depth.DepthWriteMask == D3D12_DEPTH_WRITE_MASK_ALL
+            && !self.depth.StencilEnable.as_bool()
+            && !self.depth_bounds
+            && !self.blend.AlphaToCoverageEnable.as_bool()
+            && if self.blend.IndependentBlendEnable.as_bool() {
+                self.blend.RenderTarget[..count].iter().all(|target| {
+                    !target.BlendEnable.as_bool() && !target.LogicOpEnable.as_bool()
+                })
+            } else {
+                !self.blend.RenderTarget[0].BlendEnable.as_bool()
+                    && !self.blend.RenderTarget[0].LogicOpEnable.as_bool()
+            }
+    }
+
     fn requires_depth_target(&self) -> bool {
         self.depth.DepthEnable.as_bool() || self.depth.StencilEnable.as_bool() || self.depth_bounds
     }
@@ -370,6 +391,28 @@ impl GraphicsState {
             })
             .collect()
     }
+}
+
+#[cfg(test)]
+#[test]
+fn speculative_geometry_excludes_protected_graphics_passes() {
+    let mut state = GraphicsState::default();
+    assert!(!state.speculative_geometry());
+    state.topology = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+    state.targets.NumRenderTargets = 1;
+    state.depth_format = DXGI_FORMAT_D32_FLOAT;
+    assert!(state.speculative_geometry());
+    state.blend.RenderTarget[0].BlendEnable = true.into();
+    assert!(!state.speculative_geometry());
+    state.blend.RenderTarget[0].BlendEnable = false.into();
+    state.depth.StencilEnable = true.into();
+    assert!(!state.speculative_geometry());
+    state.depth.StencilEnable = false.into();
+    state.depth.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
+    assert!(!state.speculative_geometry());
+    state.depth.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL;
+    state.targets.NumRenderTargets = 0;
+    assert!(!state.speculative_geometry());
 }
 
 /// One input element: vertex buffer slot, byte offset, format.

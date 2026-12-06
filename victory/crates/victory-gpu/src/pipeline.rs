@@ -620,6 +620,20 @@ fn host_pipeline_slow(p: &Pipeline) -> Option<&host::HostPipeline> {
     }
 }
 
+/// An actual host PSO bind, after the list's current-PSO check. The pointer
+/// comparison excludes helper or fallback passes using a different host PSO.
+#[cfg(windows)]
+pub(crate) fn note_host_bind(this: This, host: &host::HostPipeline) {
+    if lifetime::enabled() && !this.is_null() {
+        pipeline(this).host.note_host_bind(host);
+    }
+}
+
+#[cfg(windows)]
+pub(crate) fn report_lifetime() {
+    lifetime::report();
+}
+
 /// Host pipelines queued and not made yet.
 #[cfg(windows)]
 pub(crate) fn making() -> u64 {
@@ -708,6 +722,9 @@ pub(crate) fn is_skipped(this: This) -> bool {
 /// for want of a host pipeline.
 #[cfg(windows)]
 pub(crate) fn note_drop(this: This) {
+    if lifetime::enabled() && !this.is_null() {
+        pipeline(this).host.note_initial_drop();
+    }
     if !drop_log_on() {
         return;
     }
@@ -1002,6 +1019,8 @@ pub(crate) mod host;
 pub mod known;
 #[cfg(windows)]
 mod library;
+#[cfg(windows)]
+mod lifetime;
 #[cfg(windows)]
 mod make;
 #[cfg(windows)]

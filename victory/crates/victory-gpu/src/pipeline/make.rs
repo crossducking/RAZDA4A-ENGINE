@@ -27,6 +27,7 @@ use std::time::{Duration, Instant};
 
 use super::Shader;
 use super::host::{GraphicsState, HostPipeline};
+use super::lifetime;
 
 /// What a host pipeline is made from, and the host pipeline once made.
 pub(crate) struct Pending {
@@ -46,6 +47,7 @@ pub(crate) struct Pending {
     /// cold-compiling (not in the driver disk cache), so subsequent frames do
     /// not stall 200-500 ms repeatedly (~4 FPS) while the worker finishes it.
     waited_cold: AtomicBool,
+    life: lifetime::Life,
     /// A pass over the screen ([`GraphicsState::screen_pass`]).
     screen: bool,
     /// A compute pipeline (never graphics): once-only compute passes such as
@@ -94,11 +96,26 @@ impl Pending {
             key_bytes,
             used: AtomicBool::new(false),
             waited_cold: AtomicBool::new(false),
+            life: lifetime::Life::new(lifetime::enabled()),
         }
     }
 
     pub(super) fn key_bytes(&self) -> [u8; 16] {
         self.key_bytes
+    }
+
+    pub(super) fn note_host_bind(&self, host: &HostPipeline) {
+        if self.life.needs_bind()
+            && self.made.get().and_then(Option::as_ref).is_some_and(|p| std::ptr::eq(p, host))
+        {
+            self.life.bind();
+        }
+    }
+
+    pub(super) fn note_initial_drop(&self) {
+        if !matches!(self.made.get(), Some(Some(_))) {
+            self.life.note_drop();
+        }
     }
 
     /// Marks this pipeline as permanently unavailable without waking any worker.
@@ -123,7 +140,7 @@ impl Pending {
                 super::library::note_time(&self.key, began.elapsed().as_millis() as u64);
                 made
             };
-            let _ = self.made.set(made);
+            self.life.publish(&self.made, made);
         }
         std::sync::atomic::fence(Ordering::SeqCst);
         if WAITERS.load(Ordering::Relaxed) > 0 {
@@ -457,18 +474,31 @@ pub(crate) enum ReadyState<'a> {
 pub(crate) fn ready_state(p: &Arc<Pending>) -> ReadyState<'_> {
     // A still-pending pipeline was requested by the title too. Prewarm it
     // on the next launch, even if this run never got to use it.
-    if !p.used.load(Ordering::Relaxed) && !p.used.swap(true, Ordering::Relaxed) {
-        super::library::note_used(&p.key);
-    }
-    if p.made.get().is_none() {
+    let first = if p.used.load(Ordering::Relaxed) {
+        false
+    } else {
+        p.life.request();
+        let first = !p.used.swap(true, Ordering::Relaxed);
+        if first {
+            super::library::note_used(&p.key);
+        }
+        first
+    };
+    let waited = if p.made.get().is_none() {
         start(p, REQUESTED);
-        wait(p, crate::frame::current());
-    }
-    match p.made.get() {
+        wait(p, crate::frame::current())
+    } else {
+        None
+    };
+    let state = match p.made.get() {
         Some(Some(hp)) => ReadyState::Ready(hp),
         Some(None) => ReadyState::Failed,
         None => ReadyState::Pending,
+    };
+    if first {
+        p.life.first_resolution(waited, !matches!(&state, ReadyState::Ready(_)));
     }
+    state
 }
 
 /// The host pipeline if it is made (or is made within the frame's budget);
@@ -492,8 +522,54 @@ pub(crate) fn now(p: &Arc<Pending>) -> bool {
 /// run drew with it (during loading, so the world's first frames find it).
 pub(crate) fn early(p: &Arc<Pending>) {
     if !p.shaders.is_empty() && super::library::wanted_early(&p.key) {
+        let eligible = lifetime::enabled() && eligible_graphics(p);
+        let defer = eligible && speculative_cap().is_some_and(|cap| {
+            !EARLY_ADMISSIONS.allow(cap, super::library::BLOB.load(Ordering::Relaxed) != 0)
+        });
+        p.life.early(eligible, defer);
+        if defer {
+            return;
+        }
         super::library::EARLY.fetch_add(1, Ordering::Relaxed);
         start(p, EARLY);
+    }
+}
+
+/// Restrict the experiment to opaque depth-writing triangle draws with a
+/// colour output. Screen effects, depth-only passes, stencil and blending
+/// can produce results that later draws depend on, so keep their early starts.
+fn eligible_graphics(p: &Pending) -> bool {
+    p.graphics.as_ref().is_some_and(|g| g.speculative_geometry())
+        && p.shaders.iter().any(|s| matches!(s.stage, "vertex" | "mesh"))
+        && p.shaders.iter().any(|s| s.stage == "pixel")
+}
+
+pub(super) fn speculative_cap() -> Option<u64> {
+    static CAP: OnceLock<Option<u64>> = OnceLock::new();
+    *CAP.get_or_init(|| {
+        let value = std::env::var("VICTORY_PSO_SPECULATIVE_CAP").ok()?;
+        let cap = value.trim().parse::<u64>().ok();
+        if cap.is_none() {
+            tracing::warn!("VICTORY_PSO_SPECULATIVE_CAP: expected a nonnegative integer");
+        }
+        cap
+    })
+}
+
+struct EarlyAdmissions(AtomicU64);
+static EARLY_ADMISSIONS: EarlyAdmissions = EarlyAdmissions(AtomicU64::new(0));
+
+impl EarlyAdmissions {
+    fn allow(&self, cap: u64, warm_library: bool) -> bool {
+        if !warm_library {
+            // Count starts before library confirmation but do not delay them:
+            // opening a possibly cold library remains a worker's job.
+            self.0.fetch_add(1, Ordering::Relaxed);
+            return true;
+        }
+        self.0
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| (n < cap).then(|| n + 1))
+            .is_ok()
     }
 }
 
@@ -551,7 +627,7 @@ fn first_touch_gameplay_cap(compute_or_screen: bool) -> Duration {
 }
 
 /// Waits for `p` while frame `frame` has budget left.
-fn wait(p: &Pending, frame: u64) {
+fn wait(p: &Pending, frame: u64) -> Option<Duration> {
     let compute = p.compute && !compute_budget().is_zero();
     let screen = !compute && p.screen && !screen_budget().is_zero();
     // Critical once-only compute passes (startup world frames and the character
@@ -569,7 +645,7 @@ fn wait(p: &Pending, frame: u64) {
     // compile), never stall subsequent frames for 200-500 ms (~4 FPS) each.
     if !critical_compute && frame >= 180 && p.waited_cold.load(Ordering::Relaxed) {
         crate::phase2_prof::inc_direct(crate::phase2_prof::c::PSO_WAIT_COLD_SKIP);
-        return;
+        return None;
     }
     let (bucket, budget, shared) = if compute {
         let b = if critical_compute {
@@ -589,7 +665,7 @@ fn wait(p: &Pending, frame: u64) {
         (0usize, wait_budget(), shared_budget())
     };
     if budget.is_zero() {
-        return;
+        return None;
     }
     // Unified global gameplay frame cap across all 3 PSO buckets (gfx + screen +
     // non-critical compute) so cold-shader waves in new city districts cannot
@@ -621,7 +697,7 @@ fn wait(p: &Pending, frame: u64) {
     };
     if left.is_zero() {
         crate::phase2_prof::inc_direct(crate::phase2_prof::c::PSO_WAIT_BUDGET_SKIP);
-        return;
+        return None;
     }
     let reserved = left;
     let mut gameplay_reserved = Duration::ZERO;
@@ -644,7 +720,7 @@ fn wait(p: &Pending, frame: u64) {
                     }
                 }
                 crate::phase2_prof::inc_direct(crate::phase2_prof::c::PSO_WAIT_BUDGET_SKIP);
-                return;
+                return None;
             }
             left = left.min(g_left);
             gameplay_reserved = left;
@@ -664,11 +740,13 @@ fn wait(p: &Pending, frame: u64) {
     let (lock, done) = &DONE;
     WAITERS.fetch_add(1, Ordering::SeqCst);
     let mut held = lock.lock().unwrap_or_else(|e| e.into_inner());
+    let mut blocked = false;
     while p.made.get().is_none() {
         let rest = left.saturating_sub(started.elapsed());
         if rest.is_zero() {
             break;
         }
+        blocked = true;
         held = done.wait_timeout(held, rest).unwrap_or_else(|e| e.into_inner()).0;
     }
     drop(held);
@@ -676,7 +754,8 @@ fn wait(p: &Pending, frame: u64) {
     if !critical_compute && frame >= 180 && p.made.get().is_none() {
         p.waited_cold.store(true, Ordering::Relaxed);
     }
-    let waited = started.elapsed().min(reserved);
+    let elapsed = started.elapsed();
+    let waited = elapsed.min(reserved);
     waiting.end();
     if screen && waited > Duration::from_millis(500) {
         tracing::info!(
@@ -716,6 +795,7 @@ fn wait(p: &Pending, frame: u64) {
         crate::copystat::C::PipelineWaitUs,
         started.elapsed().as_micros() as u64,
     );
+    blocked.then_some(elapsed)
 }
 
 const NOT_QUEUED: u8 = 0;
@@ -990,6 +1070,44 @@ fn drained() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn speculative_limit_only_applies_after_a_usable_disk_library() {
+        let budget = EarlyAdmissions(AtomicU64::new(0));
+        assert!(budget.allow(0, false));
+        assert!(!budget.allow(0, true));
+
+        let budget = EarlyAdmissions(AtomicU64::new(0));
+        let ready = std::sync::Barrier::new(8);
+        let admitted = AtomicU64::new(0);
+        std::thread::scope(|s| {
+            for _ in 0..8 {
+                s.spawn(|| {
+                    ready.wait();
+                    if budget.allow(3, true) {
+                        admitted.fetch_add(1, Ordering::Relaxed);
+                    }
+                });
+            }
+        });
+        assert_eq!(admitted.load(Ordering::Relaxed), 3);
+    }
+
+    #[test]
+    fn a_deferred_pipeline_can_be_requested_ahead_of_early_work() {
+        let budget = EarlyAdmissions(AtomicU64::new(0));
+        let early = Arc::new(Pending::new(Vec::new(), None));
+        let deferred = Arc::new(Pending::new(Vec::new(), None));
+        let mut queue = Queue::new();
+        assert!(budget.allow(1, true));
+        assert_eq!(queue.push(&early, EARLY), Some(true));
+        assert!(!budget.allow(1, true));
+        assert_eq!(deferred.queue_state.load(Ordering::Relaxed), NOT_QUEUED);
+        assert_eq!(queue.push(&deferred, REQUESTED), Some(true));
+        assert!(Arc::ptr_eq(&queue.pop(false, 1).unwrap(), &deferred));
+        assert_eq!(queue.push(&deferred, REQUESTED), None);
+        assert!(Arc::ptr_eq(&queue.pop(false, 1).unwrap(), &early));
+    }
 
     #[test]
     fn worker_count_follows_the_processors_and_the_switch() {
