@@ -22,6 +22,8 @@
 use super::*;
 use crate::shadow::Shadow;
 
+mod cold;
+
 pub(super) fn own() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("VICTORY_SEND_OWN").is_none_or(|v| v != "0"))
@@ -295,6 +297,9 @@ pub(super) fn take(host: &Host, dirty: &[(std::sync::Arc<Shadow>, Vec<(usize, us
     if at == 0 {
         return None;
     }
+    // Hint known source ranges before acquiring UPLOAD, gathering pairs,
+    // and copying CPU mirrors. Keep the hint inside the take timer.
+    let read = cold::prepare(dirty, &copies, at);
     let memory = {
         let _p2_sm = crate::phase2_prof::span(crate::phase2_prof::t::SEND_MEM);
         memory(host, at)?
@@ -369,10 +374,15 @@ pub(super) fn take(host: &Host, dirty: &[(std::sync::Arc<Shadow>, Vec<(usize, us
                 }
             }
             if parts.len() > 1 {
-                crate::land::each_under(parts.len(), &|i| {
+                let one_part = |i: usize| {
                     let (src, dst, len) = parts[i];
                     crate::host::copy_mapped(dst as *mut u8, src as *const u8, len, false);
-                });
+                };
+                if read.parallel {
+                    crate::land::each_cold_direct(parts.len(), &one_part);
+                } else {
+                    crate::land::each_under(parts.len(), &one_part);
+                }
             } else if let Some(&(src, dst, len)) = parts.first() {
                 crate::host::copy_mapped(dst as *mut u8, src as *const u8, len, false);
             }
@@ -396,6 +406,8 @@ pub(super) fn take(host: &Host, dirty: &[(std::sync::Arc<Shadow>, Vec<(usize, us
         let d_mb = DIRECT_STATS[0].swap(0, Ordering::Relaxed) >> 20;
         let t_mb = DIRECT_STATS[1].swap(0, Ordering::Relaxed) >> 20;
         let ms = DIRECT_STATS[2].swap(0, Ordering::Relaxed) / 1000;
+        #[cfg(all(feature = "diagnostics", not(test)))]
+        cold::counters::report();
         let allocs = ALLOCS.swap(0, Ordering::Relaxed);
         tracing::debug!(
             direct_mb = d_mb,

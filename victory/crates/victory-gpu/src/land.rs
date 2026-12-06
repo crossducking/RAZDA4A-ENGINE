@@ -383,6 +383,24 @@ pub(crate) fn each_under(count: usize, f: &(dyn Fn(usize) + Sync)) {
     .each(count, f);
 }
 
+/// Only for cold direct uploads, including the caller. Never grow the
+/// ordinary pool used for views, write tracking and unrelated small jobs.
+pub(crate) fn each_cold_direct(count: usize, f: &(dyn Fn(usize) + Sync)) {
+    static EXTRA: OnceLock<Option<&'static Pool>> = OnceLock::new();
+    let pool = EXTRA.get_or_init(|| {
+        let cpus = std::thread::available_parallelism().ok()?.get();
+        let base = std::env::var("VICTORY_UNDER_THREADS").ok().and_then(|v| v.trim().parse::<usize>().ok())
+            .unwrap_or((cpus / 3).clamp(2, 6)).clamp(1, 16);
+        let limit = (base * 2).min(8).min(cpus.saturating_sub(2));
+        (base > 1 && limit > base).then(|| Pool::with_priority("victory-cold", limit, false))
+    });
+    if let Some(pool) = pool {
+        pool.each(count, f);
+    } else {
+        each_under(count, f);
+    }
+}
+
 /// Calls `f` with every number below `count`, on this thread and on threads
 /// kept for making descriptors (`VICTORY_VIEW_THREADS`, scales with CPU cores:
 /// 4 for records / 3 for views on 6C/12T; 1: on this one alone). Those for
