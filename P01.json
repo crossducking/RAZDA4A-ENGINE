@@ -6,5 +6,7 @@
   "runtime_exe": "RAZDA4A_XEN.exe",
   "launcher_exe": "RAZDA4A XEN Launcher.exe",
   "profile": "p01",
-  "source": "https://github.com/crossducking/RAZDA4A-ENGINE/tree/engine-r-p01/victory"
+  "source": "https://github.com/crossducking/RAZDA4A-ENGINE/tree/engine-r-p01.1/victory",
+  "release": "P01.1",
+  "runtime_source": "https://github.com/crossducking/RAZDA4A-ENGINE/tree/engine-r-p01/victory"
 }

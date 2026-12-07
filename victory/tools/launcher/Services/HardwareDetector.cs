@@ -53,6 +53,19 @@ public static class HardwareDetector
     [DllImport("kernel32.dll", CharSet = CharSet.Auto, SetLastError = true)]
     private static extern bool GlobalMemoryStatusEx(ref MemoryStatusEx lpBuffer);
 
+    // Each warm worker opens its own D3D12 device. Recheck after the shader
+    // scan exits. This is a scheduling estimate, not a measured peak.
+    internal static int PipelineJobs(int cores)
+    {
+        var st = new MemoryStatusEx { dwLength = (uint)Marshal.SizeOf<MemoryStatusEx>() };
+        if (!GlobalMemoryStatusEx(ref st)) return cores;
+        const ulong reserve = 1UL << 30;
+        const ulong perProcess = 512UL << 20;
+        ulong free = Math.Min(st.ullAvailPhys, st.ullAvailPageFile);
+        ulong budget = free > reserve ? (free - reserve) / perProcess : 0;
+        return (int)Math.Clamp(budget, 1UL, (ulong)cores);
+    }
+
     public static HardwareReport Detect()
     {
         var osCaption = ReadOsCaption();

@@ -5,7 +5,7 @@ using System.Text.Json;
 
 namespace Razda4aLauncher.Services;
 
-public static class ProcessRunner
+public static partial class ProcessRunner
 {
     public const string RepoUrl = "https://github.com/crossducking/RAZDA4A-ENGINE";
 
@@ -34,64 +34,19 @@ public static class ProcessRunner
             CreateNoWindow = !showConsole
         };
 
+        ApplyProfile(psi, envBlock);
+        var proc = Process.Start(psi) ?? throw new InvalidOperationException("Failed to start RAZDA4A_XEN.exe.");
+        return proc;
+    }
+
+    private static void ApplyProfile(ProcessStartInfo psi, IReadOnlyDictionary<string, string> envBlock)
+    {
         // Clear any inherited VICTORY_* environment variables before applying catalog.
         var toRemove = psi.Environment.Keys
             .Where(k => k.StartsWith("VICTORY_", StringComparison.OrdinalIgnoreCase))
             .ToList();
         foreach (var k in toRemove) psi.Environment.Remove(k);
         foreach (var kv in envBlock) psi.Environment[kv.Key] = kv.Value;
-
-        var proc = Process.Start(psi) ?? throw new InvalidOperationException("Failed to start RAZDA4A_XEN.exe.");
-        return proc;
-    }
-
-    public static async Task<int> RunWarmShadersAsync(
-        string rootDir,
-        string gameDir,
-        Action<string> onLine,
-        CancellationToken ct)
-    {
-        if (IsRuntimeRunning())
-            throw new InvalidOperationException("Close the game first. Warm shaders cannot run at the same time.");
-
-        Directory.CreateDirectory(Path.Combine(rootDir, "cache"));
-        Directory.CreateDirectory(Path.Combine(rootDir, "data"));
-
-        var psi = new ProcessStartInfo
-        {
-            FileName = Path.Combine(rootDir, "RAZDA4A_XEN.exe"),
-            Arguments = "warm --used --jobs 6",
-            WorkingDirectory = rootDir,
-            UseShellExecute = false,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            CreateNoWindow = true
-        };
-        var toRemove = psi.Environment.Keys
-            .Where(k => k.StartsWith("VICTORY_", StringComparison.OrdinalIgnoreCase))
-            .ToList();
-        foreach (var k in toRemove) psi.Environment.Remove(k);
-
-        psi.Environment["VICTORY_GAME_DIR"] = gameDir;
-        psi.Environment["VICTORY_CACHE_DIR"] = Path.Combine(rootDir, "cache");
-        psi.Environment["VICTORY_DATA_DIR"] = Path.Combine(rootDir, "data");
-        psi.Environment["VICTORY_SCALAR_SPLITS"] = "0";
-        psi.Environment["VICTORY_SKIP_PIPELINES"] = "240cb516c1af0bc3";
-        psi.Environment["VICTORY_LIBRARY"] = "1";
-
-        using var proc = Process.Start(psi) ?? throw new InvalidOperationException("Failed to start warm shaders.");
-        proc.OutputDataReceived += (_, e) => { if (e.Data != null) onLine(e.Data); };
-        proc.ErrorDataReceived += (_, e) => { if (e.Data != null) onLine(e.Data); };
-        proc.BeginOutputReadLine();
-        proc.BeginErrorReadLine();
-
-        using var reg = ct.Register(() =>
-        {
-            try { if (!proc.HasExited) proc.Kill(entireProcessTree: true); } catch { }
-        });
-
-        await proc.WaitForExitAsync(ct);
-        return proc.ExitCode;
     }
 
     public static string BackupSaves(string rootDir)

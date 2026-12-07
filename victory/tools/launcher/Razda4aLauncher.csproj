@@ -7,7 +7,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>RAZDA4A XEN Launcher</AssemblyName>
     <RootNamespace>Razda4aLauncher</RootNamespace>
-    <Version>1.0.0</Version>
+    <Version>1.0.1</Version>
     <Product>RAZDA4A XEN Launcher</Product>
     <Company>RAZDA4A XEN</Company>
     <Description>Portable WPF launcher, hardware validator, customizer, and sanitized bug-report tool for RAZDA4A XEN.</Description>

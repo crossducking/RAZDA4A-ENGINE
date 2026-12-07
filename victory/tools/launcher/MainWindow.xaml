@@ -130,7 +130,7 @@
                                 </Grid.ColumnDefinitions>
                                 <Button x:Name="BtnLaunch" Grid.Column="0" Content="Launch" Style="{StaticResource PrimaryButton}"
                                         MinWidth="148" Height="40" FontSize="15" Click="BtnLaunch_Click"/>
-                                <Button Grid.Column="1" Content="Warm Shaders" Style="{StaticResource SecondaryButton}"
+                                <Button x:Name="BtnQuickWarm" Grid.Column="1" Content="Warm Shaders" Style="{StaticResource SecondaryButton}"
                                         Height="40" Margin="10,0,0,0" Click="BtnQuickWarm_Click"/>
                                 <TextBlock x:Name="TxtLaunchStatus" Grid.Column="2" VerticalAlignment="Center" Margin="16,0,12,0"
                                            Foreground="{StaticResource TextMuted}" TextWrapping="Wrap" Text="Ready"/>
@@ -264,9 +264,10 @@
                     <!-- Warm Shaders -->
                     <Border Style="{StaticResource CardBorder}" Margin="0,0,0,12">
                         <StackPanel>
-                            <TextBlock Text="Warm Shaders (warm --used --jobs 6)" FontSize="15" FontWeight="SemiBold"/>
-                            <TextBlock Text="Pre-compiles recorded shaders across 6 workers so gameplay starts smoothly with full lighting. Close the game before running."
+                            <TextBlock Text="Warm Shaders" FontSize="15" FontWeight="SemiBold"/>
+                            <TextBlock Text="Close the game first. Scans game files using all available CPU threads, then warms recorded pipelines for the selected profile. A full scan can take a while."
                                        Foreground="{StaticResource TextMuted}" TextWrapping="Wrap" Margin="0,4,0,10"/>
+                            <CheckBox x:Name="ChkPipelinesOnly" Content="Recorded pipelines only (skip the game file scan)" Margin="0,0,0,10"/>
                             <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
                                 <Button x:Name="BtnWarmStart" Content="Run Warm Shaders" Style="{StaticResource PrimaryButton}" Click="BtnWarmStart_Click"/>
                                 <Button x:Name="BtnWarmCancel" Content="Cancel" Style="{StaticResource SecondaryButton}" Margin="8,0,0,0" IsEnabled="False" Click="BtnWarmCancel_Click"/>

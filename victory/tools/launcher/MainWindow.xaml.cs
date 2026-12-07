@@ -15,6 +15,7 @@ public partial class MainWindow : Window
     private readonly WaveInfo _wave;
     private readonly CustomOverrides _custom = new();
     private CancellationTokenSource? _warmCts;
+    private bool _closeAfterWarm;
     private bool _loadingUi = true;
 
     public MainWindow()
@@ -29,6 +30,13 @@ public partial class MainWindow : Window
         _loadingUi = false;
 
         Loaded += MainWindow_Loaded;
+        Closing += (_, e) =>
+        {
+            if (_warmCts == null) return;
+            e.Cancel = true;
+            _closeAfterWarm = true;
+            _warmCts.Cancel();
+        };
     }
 
     private void MainWindow_Loaded(object sender, RoutedEventArgs e)
@@ -167,7 +175,7 @@ public partial class MainWindow : Window
         {
             TxtHomeExeStatus.Text = "Executable and runtime folder verified.";
             TxtHomeExeStatus.Foreground = (Brush)FindResource("StatusOk");
-            BtnLaunch.IsEnabled = true;
+            BtnLaunch.IsEnabled = _warmCts == null;
         }
     }
 
@@ -257,6 +265,11 @@ public partial class MainWindow : Window
 
     private async void BtnLaunch_Click(object sender, RoutedEventArgs e)
     {
+        if (_warmCts != null || ProcessRunner.IsRuntimeRunning())
+        {
+            TxtLaunchStatus.Text = "Wait for the current game or shader warm-up to finish.";
+            return;
+        }
         var rt = ConfigStore.ValidateRuntimeFolder(_rootDir);
         var exe = ConfigStore.ValidateGameExe(TxtHomeGameExe.Text, _rootDir);
         if (!rt.Ok || !exe.Ok || _hw.LaunchBlocked)
@@ -319,6 +332,7 @@ public partial class MainWindow : Window
 
     private async void BtnWarmStart_Click(object sender, RoutedEventArgs e)
     {
+        if (_warmCts != null) return;
         var rt = ConfigStore.ValidateRuntimeFolder(_rootDir);
         var exe = ConfigStore.ValidateGameExe(TxtHomeGameExe.Text, _rootDir);
         if (!rt.Ok || !exe.Ok)
@@ -335,25 +349,22 @@ public partial class MainWindow : Window
         }
 
         _warmCts = new CancellationTokenSource();
-        BtnWarmStart.IsEnabled = false;
+        BtnLaunch.IsEnabled = BtnQuickWarm.IsEnabled = BtnWarmStart.IsEnabled = ChkPipelinesOnly.IsEnabled = false;
         BtnWarmCancel.IsEnabled = true;
-        TxtWarmOutput.Text = "Starting RAZDA4A_XEN.exe warm --used --jobs 6...\r\n";
+        TxtWarmOutput.Clear();
 
         try
         {
-            var gameDir = Path.GetDirectoryName(Path.GetFullPath(TxtHomeGameExe.Text.Trim())) ?? "";
-            int code = await ProcessRunner.RunWarmShadersAsync(_rootDir, gameDir, line =>
+            var gameDir = Path.GetDirectoryName(Path.GetFullPath(TxtHomeGameExe.Text.Trim().Trim('"')))!;
+            var env = EnvCatalog.BuildLaunchEnv(_rootDir, gameDir, CurrentPrefs(), CurrentCustom());
+            TxtWarmOutput.Text = $"Profile: {CmbProfile.Text}\r\n";
+            await ProcessRunner.RunWarmShadersAsync(_rootDir, env, ChkPipelinesOnly.IsChecked == true, line =>
             {
-                Dispatcher.Invoke(() =>
-                {
-                    TxtWarmOutput.AppendText(line + "\r\n");
-                    TxtWarmOutput.ScrollToEnd();
-                });
+                if (TxtWarmOutput.Text.Length > 64000)
+                    TxtWarmOutput.Text = TxtWarmOutput.Text[^32000..];
+                TxtWarmOutput.AppendText(line + "\r\n");
+                TxtWarmOutput.ScrollToEnd();
             }, _warmCts.Token);
-
-            TxtWarmOutput.AppendText(code == 0
-                ? "\r\n[OK] Shader warming finished cleanly."
-                : $"\r\n[WARN] Warm shaders exited with code {code}. Use Report a Bug if unexpected.");
         }
         catch (OperationCanceledException)
         {
@@ -365,10 +376,12 @@ public partial class MainWindow : Window
         }
         finally
         {
-            BtnWarmStart.IsEnabled = true;
+            BtnQuickWarm.IsEnabled = BtnWarmStart.IsEnabled = ChkPipelinesOnly.IsEnabled = true;
             BtnWarmCancel.IsEnabled = false;
             _warmCts?.Dispose();
             _warmCts = null;
+            if (_closeAfterWarm) Close();
+            else ValidateHomeState();
         }
     }
 

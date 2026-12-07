@@ -1,6 +1,6 @@
 # Engine R P01 · 2026-12-07
 
-Extract the [P01 release](https://github.com/crossducking/RAZDA4A-ENGINE/releases/tag/engine-r-p01) into a new folder or use [Start-P01.cmd](../../Start-P01.cmd). Choose the title EXE, select Engine R P01 and click Launch. Keep saves separate.
+Extract the [P01 release](https://github.com/crossducking/RAZDA4A-ENGINE/releases/tag/engine-r-p01.1) into a new folder or use [Start-P01.cmd](../../Start-P01.cmd). Choose the title EXE, select Engine R P01, complete Warm Shaders and then click Launch. See the [P01.1 preparation notes](../../README.md#p011-shader-preparation-fix). Keep saves separate.
 
 ---
 

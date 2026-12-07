@@ -4,6 +4,17 @@ Register of measurements December 5–7, 2026. [Map of branches, tools and paths
 
 Unless otherwise noted, the tables describe walking on test rig 2, Ryzen 5 5600, RX 9060 XT 16 GiB, 16 GiB RAM, Series S, without frame generation. For full walks below, FPS are recalculated from CSV. `pacing_s` of the route line `start` is subtracted from `elapsed_s`. The number of intervals ending in [60.75 s, 115 s) is divided by 54.25 s. The arrow indicates chronological order. The first launch in a pair does not guarantee a cold Windows cache. The Present number does not confirm the uniqueness of the frames or the accuracy of the image.
 
+## SH-01 · launcher shader preparation
+
+December 7, 2026. Source inspection found that the launcher used `warm --used --jobs 6`, omitted the P01 `VICTORY_PORT_CBV` cache-key setting, and never called the existing `shaders` command. These are implementation findings. They do not measure their contribution to the owner's gameplay stutters.
+
+P01.1 passes the selected launch environment to both compilation stages, scans the game sources using all available logical CPUs, and warms all recorded pipelines with early pipelines first. It checks free memory before selecting concurrent pipeline processes. The reserve and per-process budgets are estimates. Warnings retain incomplete coverage and refusal counts. Launch is disabled until preparation and pipe draining finish. Closing cancels and waits.
+
+Alternative explanations include new runtime states, incomplete source scanning, host-pipeline object creation on a driver cache hit, or driver cache eviction. Refutation requires an A/A baseline and matched cold/warm runs with the same profile, route, cache snapshot, visuals and driver, comparing actual translation misses, PSO time and native p99. No performance verdict is assigned.
+
+The owner requested a fast stand check. An isolated Windows copy passed `--check-p01`, scanned 335 files with zero walk, metadata or read errors, and warmed three recorded pipelines in 3 seconds. The run did not launch the game or use the installed copy. No full automated suite, gameplay route or FPS measurement was performed. The launcher was cross-built for Windows x64 with .NET 8. Runtime and native DLLs are preserved from the original release. Windows interaction beyond the smoke check and the gameplay effect remain unverified.
+
+
 ## HW-07 Ready group earlier than normal border
 
 [Four launches of ](../benchmarks/hw07.md) on one EXE `D937F4909CEC` with preliminary reading. A1 → B1 gave 15.87 → 15.10 FPS and 20 → 37 heavy frames. B2 → A2 gave 14.65 → 12.18 FPS and 38 → 49 heavy frames. The volume of textures and the pressure on memory differ. We do not include the new mode in P01. [Units](../benchmarks/hw07.csv).

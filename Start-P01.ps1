@@ -2,9 +2,9 @@
 [CmdletBinding()]
 param([switch]$CheckOnly, [string]$ArchivePath)
 $ErrorActionPreference = 'Stop'
-$dir = Join-Path $PSScriptRoot 'dist\P01'
+$dir = Join-Path $PSScriptRoot 'dist\P01.1'
 $manifest = Join-Path $PSScriptRoot 'P01-SHA256SUMS.txt'
-$asset = 'RAZDA4A-ENGINE-P01-win-x64.zip'
+$asset = 'RAZDA4A-ENGINE-P01.1-win-x64.zip'
 function Check-Package([string]$folder) {
     $count = 0
     foreach ($line in (Get-Content -LiteralPath $manifest)) {
@@ -25,12 +25,12 @@ if (!(Test-Path -LiteralPath $dir)) {
     New-Item -ItemType Directory -Path $tmp | Out-Null
     if (!$ArchivePath) {
         $ArchivePath = Join-Path $tmp $asset
-        $url = "https://github.com/crossducking/RAZDA4A-ENGINE/releases/download/engine-r-p01/$asset"
+        $url = "https://github.com/crossducking/RAZDA4A-ENGINE/releases/download/engine-r-p01.1/$asset"
         $ProgressPreference = 'SilentlyContinue'
         Invoke-WebRequest -Uri $url -UseBasicParsing -OutFile $ArchivePath
     }
     $zipHash = (Get-FileHash -LiteralPath $ArchivePath -Algorithm SHA256).Hash
-    if ($zipHash -ne '55ef784f3d65d5580e56a1fcbef0282713b2ed5119dcdf65e61f4c24956e52b2') { throw 'Unexpected P01 archive checksum.' }
+    if ($zipHash -ne 'c31d8d07d9d2059e701e48793d0cdea711c1bb812b2e4942602a93166dcbe8b4') { throw 'Unexpected P01.1 archive checksum.' }
     $stage = Join-Path $tmp 'package'
     Expand-Archive -LiteralPath $ArchivePath -DestinationPath $stage
     Check-Package $stage

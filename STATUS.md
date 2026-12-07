@@ -2,6 +2,10 @@
 
 In this branch, the sources in [victory](victory/) correspond to the manual run of [HW-06 P01](benchmarks/hw06-game.md). Research revision `f471b9d` indicates the state of the code before packaging. To get this code, just clone the published tag `engine-r-p01`. Build and launch details in [README](README.md).
 
+## P01.1 launcher update
+
+SH-01 changes shader preparation only. The selected game profile now supplies the warm-up environment. The full preparation button scans game shader sources on every available logical CPU, then warms all recorded pipelines with memory-aware concurrency. The P01 runtime and its settings are unchanged. A quick isolated stand check passed the launcher smoke check, scanned 335 files without I/O gaps and warmed three recorded pipelines. No gameplay route or FPS measurement was performed. See [release details](README.md#p011-shader-preparation-fix) and [SH-01](research/experiments.md#sh-01--launcher-shader-preparation).
+
 ## Next step · HW-06 · separate the prefetch effect
 
 1. Check the spread of two control walks with the same initial cache. Save machine configuration, driver versions, initial amount of free RAM, run duration, number of draws, skips, amount of textures and completion status.

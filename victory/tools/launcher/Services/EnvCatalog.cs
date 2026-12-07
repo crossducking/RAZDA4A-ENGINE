@@ -78,7 +78,7 @@ public static class EnvCatalog
             "1", new[] { "1", "auto", "0" }),
         new("VICTORY_PIPELINE_WORKERS", "Shader Pipeline Workers", "CPU",
             "Number of low-priority background worker threads compiling host D3D12 pipelines.",
-            "2 keeps 6-core CPUs responsive while streaming the city; run Warm Shaders to pre-compile across 6 processes offline.",
+            "2 keeps 6-core CPUs responsive while streaming the city; Warm Shaders uses a separate offline worker count.",
             "2", new[] { "2", "4", "6" }),
         new("VICTORY_THIN_THREADS", "Command-List Translation Threads", "CPU",
             "Worker threads translating console draw lists in parallel.",

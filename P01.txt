@@ -1,11 +1,11 @@
-RAZDA4A ENGINE | Engine R P01 | Windows x64
-https://github.com/crossducking/RAZDA4A-ENGINE/tree/engine-r-p01
+RAZDA4A ENGINE | Engine R P01.1 | Windows x64
+https://github.com/crossducking/RAZDA4A-ENGINE/tree/engine-r-p01.1
 
 Install .NET 8 Desktop Runtime x64. Extract the whole ZIP to a new writable
 folder on an SSD with space for virtual memory, caches and diagnostic logs.
 Keep your original installation and saves separate. Run RAZDA4A XEN Launcher.exe.
 Browse to your own unpacked, supported console title executable outside this
-folder. Select Engine R P01 and press Launch. Frame generation is off for P01.
+folder. Select Engine R P01, run Warm Shaders, wait for both stages, then Launch. Frame generation is off for P01.
 Cards with little VRAM may default to Safe Mode. Tested with AMD 16 GiB VRAM.
 Keep D3D12 and fidelityfx next to the runtime. No game files are included.
 If a launch fails, see logs/last_run.log. Share only sanitized aggregates.
@@ -13,4 +13,11 @@ Back up data/ before updating. The pagefile helper is optional and changes
 Windows settings. It is not required to build or to check the package.
 
 Instructions and results
-https://github.com/crossducking/RAZDA4A-ENGINE/blob/engine-r-p01/README.md
+https://github.com/crossducking/RAZDA4A-ENGINE/blob/engine-r-p01.1/README.md
+
+P01.1 updates the launcher only. Runtime and native DLLs match P01.
+Full shader scan uses all available CPU threads. Recorded pipeline warm-up
+uses all available threads subject to a free-memory estimate. New states can
+still compile in game. An isolated Windows check passed the launcher smoke
+check, scanned 335 files and warmed three recorded pipelines. See README for
+the limits and cache migration instructions.

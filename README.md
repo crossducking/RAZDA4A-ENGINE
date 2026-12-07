@@ -1,6 +1,6 @@
-# RAZDA4A ENGINE · Engine R P01
+# RAZDA4A ENGINE · Engine R P01.1
 
-**[Download P01 with the Windows x64 launcher](https://github.com/crossducking/RAZDA4A-ENGINE/releases/download/engine-r-p01/RAZDA4A-ENGINE-P01-win-x64.zip)** · [Release and checksums](https://github.com/crossducking/RAZDA4A-ENGINE/releases/tag/engine-r-p01) · [Source ZIP](https://github.com/crossducking/RAZDA4A-ENGINE/archive/refs/heads/main.zip)
+**[Download P01.1 with the Windows x64 launcher](https://github.com/crossducking/RAZDA4A-ENGINE/releases/download/engine-r-p01.1/RAZDA4A-ENGINE-P01.1-win-x64.zip)** · [Release and checksums](https://github.com/crossducking/RAZDA4A-ENGINE/releases/tag/engine-r-p01.1) · [Source ZIP](https://github.com/crossducking/RAZDA4A-ENGINE/archive/refs/heads/main.zip)
 
 Engine R runs a supported console title on Windows x64. Victory loads the PE image, handles memory and system calls, and translates graphics commands to Direct3D 12. Supply your own complete unpacked game. No game content is distributed.
 
@@ -8,13 +8,28 @@ Engine R runs a supported console title on Windows x64. Victory loads the PE ima
 
 ## Quick start
 
-1. Extract the **complete P01 ZIP** to a fresh, writable SSD folder. From a source checkout, [Start-P01.cmd](Start-P01.cmd) downloads the pinned release, verifies SHA-256 and installs it in `dist\P01`. Later launches work offline.
-2. Open `RAZDA4A XEN Launcher.exe` **inside P01**. Use **Browse** to select your unpacked title EXE in a separate folder with `MicrosoftGame.config` and all game data. Keep `D3D12` and `fidelityfx` next to the runtime.
-3. Choose **Engine R P01 → Launch**. Allow time for initial shader preparation. F2 or ~ toggles mouse look and F3 toggles frame statistics. The launcher may select Safe Mode for low VRAM. The results below apply to P01.
+1. Extract the **complete P01.1 ZIP** to a fresh, writable SSD folder. From a source checkout, [Start-P01.cmd](Start-P01.cmd) downloads the pinned release, verifies SHA-256 and installs it in `dist\P01.1`. Later launches work offline.
+2. Open `RAZDA4A XEN Launcher.exe` **inside P01.1**. Use **Browse** to select your unpacked title EXE in a separate folder with `MicrosoftGame.config` and all game data. Keep `D3D12` and `fidelityfx` next to the runtime.
+3. Select **Engine R P01**, open **Warm Shaders** and wait for both stages to finish. Keep **Recorded pipelines only** unchecked for the full scan. Then press **Launch**. F2 or ~ toggles mouse look and F3 toggles frame statistics. The launcher may select Safe Mode for low VRAM. The results below apply to P01.
 
 Use 64-bit Windows 10/11, an AVX2 CPU, AMD RDNA2+ with D3D12 Mesh Shaders, SSD storage and the [.NET 8 Desktop Runtime x64](https://dotnet.microsoft.com/download/dotnet/8.0). Tested on a Ryzen 5 5600, 16 GiB RAM, RX 9060 XT 16 GiB and Windows 10 build 19045. Leave free space for physical memory backing, caches and logs. These results have not been validated on 8 GiB GPUs.
 
 Back up `data` before updating. Each copy keeps its own `cache`, `physical` and `logs`. The optional pagefile helper changes Windows settings and is unnecessary for startup. Verify against [P01 SHA-256](P01-SHA256SUMS.txt). [Dependency checksums](SHA256SUMS.txt) cover the shared runtime DLLs.
+
+## P01.1 shader preparation fix
+
+P01.1 updates the launcher only. The runtime EXE and four native DLLs are byte-identical to P01. The Windows x64 launcher was cross-built with .NET 8. A quick isolated Windows check passed the launcher smoke check, scanned 335 files with no I/O gaps and warmed three recorded pipelines. No gameplay route or full performance run was made.
+
+The old button ran only `warm --used --jobs 6` with a separate environment. It omitted `VICTORY_PORT_CBV=1`, which contributes to the P01 shader-cache key. The new button uses the selected launch profile for both stages.
+
+1. `shaders --jobs <logical processors> <game folder>` scans the title files and caches shader translations using all CPU threads available to the launcher. Existing compatible entries are reused.
+2. `warm --jobs <workers>` prepares every recorded pipeline, with previously drawn pipelines first. It resumes recorded work and retains the existing driver/translator fingerprint and crash exclusions. Pipeline concurrency uses up to every available logical processor, reduced when free physical memory or commit is limited. The scheduling estimate reserves 1 GiB and budgets 512 MiB per process. This estimate has not been measured. The runtime's child-worker priority is unchanged.
+
+With no recorded pipeline history, complete the shader scan, play once and exit normally. Then select **Recorded pipelines only** to warm newly recorded states without repeating the file scan. Warnings identify missing history, incomplete scans and reported failures. The game cannot be launched from this launcher during preparation. Cancel and closing the launcher wait for the warm-up process to exit.
+
+Keep the same profile and cache folder between preparation and play. Updating to a fresh folder starts with a fresh cache. If desired, copy your previous P01 `cache` into the new installation while both are closed. Back up saves separately. Cache files contain game-derived data and must remain private.
+
+Offline preparation cannot discover all future runtime pipeline states. Compressed or unreadable shader data, files larger than the scanner's 2 GiB limit, unsupported translations, new states, driver-cache eviction and driver changes can leave compilation during play. The compilation banner alone does not establish a cache miss. This update makes no FPS or zero-stutter claim. See [SH-01](research/experiments.md#sh-01--launcher-shader-preparation).
 
 ## Why P01
 
@@ -38,10 +53,10 @@ The [direct copy plan](victory/crates/victory-gpu/src/host/send.rs) already iden
 Install Git, Visual Studio Build Tools with x64 C++ and Windows SDK, rustup with MSVC and the .NET 8 SDK. [rust-toolchain.toml](victory/rust-toolchain.toml) pins Rust 1.98.1. Close the game and open x64 Developer PowerShell. The first build needs access to Cargo and NuGet dependencies.
 
 ```powershell
-git clone --branch engine-r-p01 https://github.com/crossducking/RAZDA4A-ENGINE.git
+git clone --branch engine-r-p01.1 https://github.com/crossducking/RAZDA4A-ENGINE.git
 cd RAZDA4A-ENGINE
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Build-P01.ps1
-& '.\dist\P01-local\RAZDA4A XEN Launcher.exe'
+& '.\dist\P01.1\RAZDA4A XEN Launcher.exe'
 ```
 
 [Build-P01.ps1](Build-P01.ps1) checks four DLLs, places `D3D12Core.dll` in `target\diag\D3D12` **before compilation**, runs the two build commands below from `victory` and copies `target\diag\victory.exe` as `RAZDA4A_XEN.exe`. It verifies SDK 620 with `config` and runs `--check-p01` without the game. It honors `CARGO_TARGET_DIR`. For another build choose a fresh `-OutputDir`. Use `-Offline` only after restoring dependencies.
