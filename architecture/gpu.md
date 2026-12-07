@@ -1,46 +1,46 @@
-# Графические очереди и границы кадра
+# Graphics queues and frame boundaries
 
-Контроль `c654066` · 6 декабря 2026 года. Для одной задержки в диагностической ветке прослежены запись команд, ожидание, отправка и исполнение на GPU. В этом окне видна длинная пауза до обработки записи. Занятость остальных очередей устройства остаётся неизвестной. Обозначение `P` и разбор потоков приведены в [аудите CPU](cpu.md).
+Control `c654066` · December 6, 2026. For one delay in the diagnostic branch, command writing, waiting, sending and execution on the GPU are traced. This window shows a long pause before the recording is processed. The occupancy of the remaining device queues remains unknown. The designation `P` and thread analysis are given in [audit CPU](cpu.md).
 
-## Какие моменты связаны друг с другом
+## What moments are connected with each other
 
-1. [Вызов ExecuteCommandLists игры](../victory/crates/victory-gpu/src/queue.rs#L570) при включённой фоновой отправке попадает в [очередь заданий](../victory/crates/victory-gpu/src/queue/behind.rs#L985). Несколько заданий могут объединиться в одну физическую отправку. Запись списка, номер отправки и номер кадра имеют разную семантику.
-2. [Подготовка ресурсов](../victory/crates/victory-gpu/src/host.rs#L5647) сохраняет порядок чтений и записей. Если используется [очередь загрузки](../victory/crates/victory-gpu/src/host/upq.rs#L230), она сигнализирует свой fence. Графическая очередь ставит `Wait` перед зависимыми операциями. Таймер вокруг вызова `drawing.Wait` измеряет время вызова на CPU. Реальная задержка исполнения на GPU может быть другой. При ошибке код переходит к ожиданию на CPU.
-3. В [асинхронном пути](../victory/crates/victory-gpu/src/host.rs#L7439) один номер fence может охватывать несколько вызовов D3D12. CPU записывает отметку отправки уже после постановки команд и сигнала. [Поток возврата](../victory/crates/victory-gpu/src/host.rs#L4632) проверяет готовность результатов по завершённым значениям fence.
-4. [Present со стороны игры](../victory/crates/victory-gpu/src/queue.rs#L1016) ставит [задание показа](../victory/crates/victory-gpu/src/queue/behind.rs#L1081) и учитывает лимит опережения. Его метка `a frame ends` может предшествовать фактическому [Present цепочки обмена](../victory/crates/victory-gpu/src/host.rs#L12045). Ни одна из этих меток не удостоверяет появление уникального изображения на дисплее.
+1. [The call to ExecuteCommandLists of the game](../victory/crates/victory-gpu/src/queue.rs#L570), with background sending enabled, ends up in the [task queue](../victory/crates/victory-gpu/src/queue/behind.rs#L985). Multiple jobs can be combined into one physical submission. The list entry, dispatch number and frame number have different semantics.
+2. [Resource preparation](../victory/crates/victory-gpu/src/host.rs#L5647) preserves the order of reads and writes. If [load queue](../victory/crates/victory-gpu/src/host/upq.rs#L230) is used, it signals its fence. The graphics queue places `Wait` before dependent operations. The timer around the call `drawing.Wait` measures the call time on the CPU. Actual GPU execution latency may vary. If there is an error, the code goes to wait on the CPU.
+3. In [asynchronous path](../victory/crates/victory-gpu/src/host.rs#L7439), one fence number can span multiple D3D12 calls. The CPU records the send mark after issuing the commands and signal. [The return thread ](../victory/crates/victory-gpu/src/host.rs#L4632) checks the readiness of the results against the completed fence values.
+4. [Present from the game side](../victory/crates/victory-gpu/src/queue.rs#L1016) sets [show task](../victory/crates/victory-gpu/src/queue/behind.rs#L1081) and takes into account the advance limit. Its label `a frame ends` may precede the actual [swap-chain Present](../victory/crates/victory-gpu/src/host.rs#L12045). None of these marks certify that a unique image appears on the display.
 
-## Задержка длиной 385,915 мс
+## Delay length 385.915 ms
 
-Проверен файл `P/readiness-results/trace-26e36bb-0756/timeline/timeline.205.json`, диагностическая ревизия `26e36bb`. Время ниже в миллисекундах от начала оси JSON. Строки приведены для исходного файла. Диапазон открывают и закрывают два соседних маркера игры на одном потоке.
+Checked file `P/readiness-results/trace-26e36bb-0756/timeline/timeline.205.json`, diagnostic revision `26e36bb`. The time below is in milliseconds from the start of the JSON axis. The lines are given for the source file. The range is opened and closed by two adjacent game markers on the same thread.
 
-| Время | Событие | Строки |
+| Time | Event | Strings |
 |---:|---|---:|
-| 31 135,653 | Начало интервала, поток 2072 | 73338 |
-| 31 210,800 | Запись 11634 готова к обработке. Поток 13708 в `for_external` ждёт предшествующую работу 309,028 мс | 78368–78370 |
-| 31 216,344 | Поток 2072 начинает собственное ожидание 304,750 мс. Источник сигнала неизвестен | 78790 |
-| 31 519,584 | Поток 11444 берёт запись. Перевод фрагмента 18478 занимает 0,221 мс | 89997–90000 |
-| 31 521,568 | Конец интервала игры | 90270 |
-| 31 542,253 | После обработки оставшейся части запись 11634 завершена | 91684 |
-| 31 668,314 | Запись сопоставлена с элементом 11325, заданием 82169 и fence 38317 | 98625–98627 |
-| 31 668,238 | Начало измеренного GPU-отрезка этой отправки, длительность 7,840 мс | 188520 |
+| 31135.653 | Start of interval, thread 2072 | 73338 |
+| 31210.800 | Record 11634 is ready for processing. Thread 13708 in `for_external` waits 309.028 ms for previous work | 78368–78370 |
+| 31216.344 | Thread 2072 begins its own wait of 304.750 ms. Signal source unknown | 78790 |
+| 31519.584 | Thread 11444 takes a record. Translation of fragment 18478 takes 0.221 ms | 89997–90000 |
+| 31521.568 | End of game interval | 90270 |
+| 31542.253 | After processing the remainder of the entry 11634 is complete | 91684 |
+| 31668.314 | The entry is mapped to item 11325, job 82169, and fence 38317 | 98625–98627 |
+| 31668.238 | Beginning of the measured GPU segment of this sending, duration 7.840 ms | 188520 |
 
-От готовности записи до получения работником прошло 308,784 мс. Два ожидания на разных потоках почти полностью перекрываются. Прямая зависимость между их пробуждениями неизвестна. Исполнение отправки 38317 лежит **за концом рассматриваемого интервала**. Отметка начала GPU примерно на 76 мкс раньше CPU-отметки сопоставления согласуется с асинхронной постановкой команд.
+308.784 ms passed from the recording being ready to being received by the employee. Two waits on different threads overlap almost completely. The direct relationship between their awakenings is unknown. The execution of sending 38317 lies **beyond the end of the considered interval**. The GPU start mark being approximately 76 µs earlier than the CPU mapping mark is consistent with asynchronous instruction issuance.
 
-**Независимый пересчёт покрытия.** Взять события `tid=0` с именем `submission N`, обрезать их интервалы `[ts, ts + dur)` по двум маркерам, отсортировать по началу и сложить длины объединения без повторов. Исходные метки заданы в микросекундах.
+**Independent recalculation of coverage.** Take events `tid=0` with the name `submission N`, trim their intervals `[ts, ts + dur)` by two markers, sort by the beginning and add the union lengths without repetitions. The initial labels are given in microseconds.
 
-| Границы | Покрытие записями GPU | Доля |
+| Borders | GPU recording coverage | Share |
 |---|---:|---:|
-| Два маркера, 385,915 мс | 19 диапазонов, 33,479 мс | 8,68% |
-| Только `thin.wait_preceding`, 309,028 мс | 9 диапазонов, 12,036 мс | 3,89% |
-| От первого до последнего маркера файла, 3 413,906 мс | 377,816 мс | 11,07% |
+| Two markers, 385.915 ms | 19 ranges, 33.479 ms | 8.68% |
+| `thin.wait_preceding` only, 309.028 ms | 9 ranges, 12.036 ms | 3.89% |
+| First to last file marker, 3413.906 ms | 377.816 ms | 11.07% |
 
-Наибольший промежуток без покрытия между этими двумя маркерами составил 150,723 мс. Наблюдаемая очередь не занята непрерывно. Прочие движки GPU, другие процессы, неохваченные команды и качество изображения из этих событий не видны. При сравнении файлов каждый раз ограничивать окно маркерами. [Запись завершается с задержкой](../victory/crates/victory-gpu/src/timeline/record.rs#L561).
+The longest gap without coverage between these two markers was 150.723 ms. The observed queue is not continuously busy. Other GPU engines, other processes, uncovered commands, and image quality are not visible from these events. When comparing files, limit the window each time with markers. [Recording ends with delay ](../victory/crates/victory-gpu/src/timeline/record.rs#L561).
 
-## Контроль гипотезы и границы измерений
+## Control of hypothesis and measurement boundaries
 
-В отдельном опыте `d653ee2` стали обрабатывать подходящий начальный фрагмент списка сразу. В полных окнах отчётности при выключенном режиме зарегистрированы 513 ожиданий суммарно 19,963 с, при включённом — 509 обработок на месте и ноль таких ожиданий. На фиксированной прогулке 54,25 с получено соответственно 9,95 и 9,60 FPS при 6 694 и 7 632 draws на Present. Изменились нагрузка и подгрузка текстур. Выигрыш от устранения этого ожидания не установлен. Источник — `P/readiness-results/external-prefix-d653ee2-static-pair/static-prefix-analysis.md`.
+In a separate experiment, `d653ee2` began to process the appropriate initial fragment of the list immediately. In the full reporting windows, with the mode turned off, 513 waits for a total of 19.963 s were registered, with the mode turned on - 509 on-site processing and zero such waits. At a fixed walk of 54.25 s, 9.95 and 9.60 FPS were obtained, respectively, with 6694 and 7632 draws on Present. The load and loading of textures have changed. The benefit of eliminating this expectation has not been established. Source - `P/readiness-results/external-prefix-d653ee2-static-pair/static-prefix-analysis.md`.
 
-Для повторной проверки сопоставлять промежутки без команд с готовностью работ, зависимостями fence и задержками отправки по одной временной оси. Если очередь длительно занята до последней необходимой операции и CPU ждёт её fence, искать стоимость исполнения. Если покрытие обрывается до выдачи следующей готовой записи, проверять доставку команд и блокировки на CPU. Нехватку данных о смежных очередях отмечать отдельно.
+To re-check, compare intervals without commands with the readiness of work, fence dependencies and dispatch delays along one time axis. If the queue is busy for a long time until the last required operation and the CPU is waiting for its fence, look for the execution cost. If the coverage is interrupted before the next ready record is issued, check the delivery of commands and locks on the CPU. Lack of data on adjacent queues should be noted separately.
 
-- [GPU-метки Phase 2](../victory/crates/victory-gpu/src/phase2_prof.rs#L1933) читаются после завершения fence. [Покадровая выгрузка](../victory/crates/victory-gpu/src/phase2_prof.rs#L1589) берёт последние доступные значения. Один столбец `gpu_work_ms` не определяет стоимость GPU именно в этом кадре.
-- [Pacing](../victory/crates/victory-gpu/src/host.rs#L11235) возможен и [при перекрытом окне](../victory/crates/victory-gpu/src/host.rs#L11318). При подсчёте успешных Present сверять `presented=1` в `route-gate.csv`. [Признак mesh](../victory/crates/victory-gpu/src/route_gate.rs#L14) говорит о записи команды. Рост FPS при падении нагрузки требует отдельной проверки состава сцены, пропусков, подгрузки и визуальной корректности.
+- [Phase 2](../victory/crates/victory-gpu/src/phase2_prof.rs#L1933) GPU tags are read after the fence is completed. [Frame-by-frame unload](../victory/crates/victory-gpu/src/phase2_prof.rs#L1589) takes the last available values. One column `gpu_work_ms` does not determine the cost of the GPU in this particular frame.
+- [Pacing](../victory/crates/victory-gpu/src/host.rs#L11235) is also possible [with the window closed](../victory/crates/victory-gpu/src/host.rs#L11318). When counting successful Presents, check `presented=1` against `route-gate.csv`. [The mesh](../victory/crates/victory-gpu/src/route_gate.rs#L14) sign indicates a command entry. An increase in FPS when the load drops requires a separate check of the scene composition, omissions, loading and visual correctness.

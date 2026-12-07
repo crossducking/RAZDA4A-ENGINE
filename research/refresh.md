@@ -1,74 +1,74 @@
-# CPU-01 · сколько стоит пропуск обновления
+# CPU-01 · how much does it cost to skip an update?
 
-6 декабря 2026 · контроль `c654066` · без новых запусков игры.
+December 6, 2026 · control `c654066` · no new game launches.
 
-**Решение.** Сохранить существующую проверку свежести. В шести прогулках она уже отсеивает большую часть диапазонов. В отдельном профиле `Shadow::nothing_new` видна в 0,78% выборок CPU процесса. Оснований считать её главным потребителем CPU в этом окне мало. Сколько продлился бы кадр без этой работы, из профиля неизвестно.
+**Solution:** Keep the existing freshness check. In six walks she has already eliminated most of the ranges. In a separate profile, `Shadow::nothing_new` is visible in 0.78% of process CPU samples. There is little reason to consider it the main CPU consumer in this window. How long the shot would have lasted without this work is unknown from the profile.
 
-## Что означают 5 480 из 6 471
+## What does 5480 out of 6471 mean?
 
-В [прогулке № 14](../benchmarks/control.json) на 100,922 с строка 17661 журнала содержит округлённые средние на кадр за отчётное окно. Всего 6 471 диапазон в 33 пакетах. Для 5 480 проверка уже закончилась до вызова `Batch::update`. Отношение напечатанных средних равно 84,69%. Оно не измеряет долю потраченного времени или объём памяти.
+In [walk No. 14](../benchmarks/control.json) at 100.922 s, line 17661 of the log contains rounded averages per frame for the reporting window. A total of 6471 ranges in 33 packages. For 5480, the check had already finished before calling `Batch::update`. The ratio of printed averages is 84.69%. It does not measure the proportion of time spent or the amount of memory.
 
-- [Фильтр пакетов](../victory/crates/victory-gpu/src/host.rs#L10391) работает последовательно либо в `wide_each`. [Второй путь](../victory/crates/victory-gpu/src/host.rs#L10543) использует те же счётчики. `FLUSHES[1]` считает входные диапазоны, `[2]` — успешные ранние выходы, `[3]` — диапазоны, переданные на параллельную обработку. Последние две группы пересекаются.
-- [Проверка свежести](../victory/crates/victory-gpu/src/shadow.rs#L4710) сразу принимает размещение на месте и пустое пересечение. Для наблюдаемой копии проверяются незавершённые записи и [версии страниц](../victory/crates/victory-gpu/src/watch.rs#L1485). После записи через второй адрес нужно сбросить признак чистоты у всех [отображений этой памяти](../victory/crates/victory-gpu/src/watch.rs#L3387). Кешировать результат по одному адресу опасно.
-- [Счётчик upd_zero](../victory/crates/victory-gpu/src/host.rs#L10244) растёт только после фактического вызова `update`, вернувшего ноль. Например, весь участок может [перекрываться незавершёнными записями](../victory/crates/victory-gpu/src/shadow.rs#L4687). Такой вызов проходит мимо раннего выхода. Величина `upd_mb` тоже требует осторожности. [Прямой путь](../victory/crates/victory-gpu/src/shadow.rs#L5103) может сообщить длину диапазона без копирования на этом этапе.
+- [Packet filter ](../victory/crates/victory-gpu/src/host.rs#L10391) works sequentially or in `wide_each`. [The second path](../victory/crates/victory-gpu/src/host.rs#L10543) uses the same counters. `FLUSHES[1]` counts input ranges, `[2]` — successful early outputs, `[3]` — ranges transferred for parallel processing. The last two groups overlap.
+- [Freshness check](../victory/crates/victory-gpu/src/shadow.rs#L4710) immediately accepts placement in place and empty intersection. For the monitored copy, incomplete records and [page versions](../victory/crates/victory-gpu/src/watch.rs#L1485). After writing through the second address, you need to reset the purity flag for all [mappings of this memory](../victory/crates/victory-gpu/src/watch.rs#L3387). Caching the result at one address is dangerous.
+- [The upd_zero](../victory/crates/victory-gpu/src/host.rs#L10244) counter increases only after the actual call to `update`, which returns zero. For example, an entire section may [overlap with incomplete records](../victory/crates/victory-gpu/src/shadow.rs#L4687). Such a call passes by the early exit. The value of `upd_mb` also requires caution. [Direct path](../victory/crates/victory-gpu/src/shadow.rs#L5103) can report the range length without copying at this stage.
 
-### Устойчивость по шести прогулкам
+### Sustainability over six walks
 
-Из `runtime.log` отобраны сводки по времени их публикации в интервале [60,75, 115) с от UTC-события start в `route120.csv`. В таблице медиана отношений двух округлённых средних по строкам каждого запуска. У каждой сводки одинаковый вес. Время refresh относится ко всему этапу.
+From `runtime.log`, reports were selected based on the time of their publication in the interval [60.75, 115) s from the UTC start event in `route120.csv`. The table shows the median of the ratios of two rounded row averages for each run. Each summary has equal weight. The refresh time applies to the entire stage.
 
-| № | Сводок | Ранние выходы | Медиана refresh, мс/кадр | Строк с параллельным числом выше общего |
+| No. | Summary | Early exits | Median refresh, ms/frame | Lines with a parallel number above the general |
 |---|---:|---:|---:|---:|
-| 6 | 52 | 86,35% | 8,50 | 4 |
-| 9 | 50 | 86,84% | 11,65 | 2 |
-| 14 | 52 | 87,10% | 8,75 | 2 |
-| 19 | 51 | 86,91% | 8,90 | 1 |
-| 21 | 46 | 87,34% | 13,45 | 1 |
-| 30 | 52 | 86,72% | 8,75 | 3 |
+| 6 | 52 | 86.35% | 8.50 | 4 |
+| 9 | 50 | 86.84% | 11.65 | 2 |
+| 14 | 52 | 87.10% | 8.75 | 2 |
+| 19 | 51 | 86.91% | 8.90 | 1 |
+| 21 | 46 | 87.34% | 13.45 | 1 |
+| 30 | 52 | 86.72% | 8.75 | 3 |
 
-Медиана 303 строк равна 86,91%. Первая сводка каждого запуска захватывает часть предыдущего окна. После исключения этих шести строк остаётся 86,87%.
+The median of 303 rows is 86.91%. The first summary of each run captures part of the previous window. After eliminating these six rows, 86.87% remains.
 
-В 13 сводках число переданных на параллельную обработку больше числа входных диапазонов. [Сбросы счётчиков](../victory/crates/victory-gpu/src/host.rs#L9631) выполняются по одному. На одном пути общий счётчик меняется до работы, на другом [после её завершения](../victory/crates/victory-gpu/src/host.rs#L10550). Это допускает смещение между окнами. Точную причину конкретной строки установить нельзя. Вычитание одного показателя из другого не даёт надёжного числа последовательных вызовов.
+In 13 summaries, the number of submitted for parallel processing is greater than the number of input ranges. [](../victory/crates/victory-gpu/src/host.rs#L9631) counters are reset one at a time. On one path the total counter changes before work, on the other [after its completion](../victory/crates/victory-gpu/src/host.rs#L10550). This allows for movement between windows. The exact cause of a particular string cannot be determined. Subtracting one metric from the other does not provide a reliable number of consecutive calls.
 
-## Независимый профиль работающего CPU
+## Independent profile of a running CPU
 
-Отдельная сессия `P/readiness-results/control-c654066-0802`, 69–85 с маршрута, период 1 мс. EXE совпал с контролем, символы сверены по хешу PDB. Из 99 469 выборок процесса 15 привязаны к процессу непосредственно, 99 454 по стабильному ID потока. Конфликтов потоков и зарегистрированных потерь нет, 4 выборки без стека оставлены в знаменателе. События процесса не содержат результата проверки свежести.
+Separate session `P/readiness-results/control-c654066-0802`, 69–85 from the route, period 1 ms. EXE matched the control, the symbols were checked against the PDB hash. Of the 99469 process samples, 15 are tied to the process directly, 99454 by a stable thread ID. There are no thread conflicts or recorded losses, 4 samples without a stack are left in the denominator. Process events do not contain the result of the freshness check.
 
-| Точное имя в стеке | Выборок | Доля |
+| Exact name on stack | Samples | Share |
 |---|---:|---:|
-| `Shadow::nothing_new`, любой уровень стека | 774 / 99 469 | 0,78% |
-| Та же функция на вершине стека | 285 / 99 469 | 0,29% |
-| Та же функция в стеке потока отправки | 161 / 4 466 | 3,61% |
-| `Batch::update`, любой уровень стека | 2 185 / 99 469 | 2,20% |
+| `Shadow::nothing_new`, any stack level | 774 / 99469 | 0.78% |
+| The same function at the top of the stack | 285 / 99469 | 0.29% |
+| Same function on the send thread stack | 161 / 4466 | 3.61% |
+| `Batch::update`, any stack level | 2185 / 99469 | 2.20% |
 
-В 723 из 774 случаев непосредственный вызывающий код принадлежит `wide_each`. Исполнителем при этом может быть сам поток отправки. У восьми выборок в стеке есть обе функции. В [общей очереди](../victory/crates/victory-gpu/src/shadow.rs#L1894) вызывающий поток может взять вложенное задание. Повторения имени внутри одной выборки считаются один раз. Независимый пересчёт по `cpu-normalized.csv` с весом `samples` подтвердил итоги сырых выборок.
+In 723 out of 774 cases, the immediate calling code is `wide_each`. The executor in this case can be the submitter thread itself. Eight samples on the stack have both functions. In [shared queue](../victory/crates/victory-gpu/src/shadow.rs#L1894), the calling thread can take a nested job. Repetitions of a name within one sample are counted once. An independent recalculation using `cpu-normalized.csv` with the weight `samples` confirmed the results of the raw samples.
 
-### Интервалы с близким числом команд
+### Intervals with a close number of commands
 
-Для проверки использованы полные интервалы Present, mesh включён, 6 000–8 999 draws. Выборку связываем с ближайшим окончанием не раньше выборки и проверяем начало по `dt_ms`. Сдвиг часов из `route116.csv` равен 129,356019 с. После округления 96 выборок попали в просветы, 80 покрываются двумя интервалами. Вторые закреплены за более ранним окончанием. Среди этих 176 нет совпадений с `nothing_new`.
+For testing, full Present intervals were used, mesh enabled, 6000–8999 draws. We associate the sample with the nearest end no earlier than the sample and check the beginning using `dt_ms`. The clock offset from `route116.csv` is 129.356019 s. After rounding, 96 samples fell into the gaps, 80 were covered by two intervals. The latter are assigned to an earlier ending. Among these 176 there are no matches with `nothing_new`.
 
-| Длительность Present | Интервалов | Проверка в стеке | На вершине | На потоке отправки |
+| Duration Present | Intervals | Checking on the stack | On top | On the submitter thread |
 |---|---:|---:|---:|---:|
-| От 50 до 100 мс, без верхней границы | 9 | 56 / 5 296 | 40 | 10 / 273 |
-| Более 150 мс | 6 | 56 / 9 203 | 21 | 17 / 416 |
+| 50 to 100 ms, no upper bound | 9 | 56 / 5296 | 40 | 10 / 273 |
+| More than 150 ms | 6 | 56 / 9203 | 21 | 17 / 416 |
 
-Здесь по 56 выборок проверки на разное число интервалов. Вывод о равной цене кадра из этого не следует. Рядом с границей в пределах 1 мс лежат одна и ноль выборок проверки соответственно. Количество интервалов мало, совпадение сцены не установлено. Сэмплирование на CPU пропускает сон потока и не даёт время ожидания последнего работника. Делить 774 выборки одной сессии на 5 480 пропусков из другой нельзя.
+There are 56 test samples for different numbers of intervals. The conclusion about the equal price of the frame does not follow from this. Near the boundary within 1 ms lie one and zero test samples, respectively. The number of intervals is small, the scene match has not been established. Sampling on the CPU skips thread sleep and does not give the last worker timeout. It is impossible to divide 774 samples from one session into 5480 gaps from another.
 
-## Границы измерений
+## Dimension limits
 
-| Этап | Что входит | Чего не хватает |
+| Stage | What's included | What's missing |
 |---|---|---|
-| Поиск изменившихся страниц | [Выбор диапазонов и ask_once](../victory/crates/victory-gpu/src/host.rs#L7254) заняли в сводке № 14 6,8 мс, из них 2,0 мс на подготовку запроса. | Происходит раньше `nothing_new`. Это отдельный таймер. |
-| Обновление | В тех же списках `SPLIT[6]` даёт 6,4 мс. [Пакет](../victory/crates/victory-gpu/src/host.rs#L10413) включает запросы, проверку, обновление буферов и текстур и возврат работников. Есть также пути [вне счётчиков пакетов](../victory/crates/victory-gpu/src/host.rs#L10481). | `rf_buf_ms` начинается после фильтра. Складывать время работников и время родительского вызова нельзя. |
-| Подготовка передачи | [CB_SEND_TAKE](../victory/crates/victory-gpu/src/host.rs#L5706) охватывает весь вызов. [Обычная статистика](../victory/crates/victory-gpu/src/host/send.rs#L385) обновляется после успешного сбора. В № 14 она дала 19,8 МиБ и 2,18 мс. | Ранние возвраты обходят счётчик успешного сбора. Байты исходных диапазонов, уникальные версии и байты очереди копирования не взаимозаменяемы. |
-| Чтение и ожидание | [SEND_DIRECT](../victory/crates/victory-gpu/src/host/send.rs#L358) в контроле включает нарезку крупных работ по 64 КиБ, распределение и чтение. [Пул](../victory/crates/victory-gpu/src/land.rs#L315) может ждать очереди, сам выполнять задания и ждать [выхода помощников](../victory/crates/victory-gpu/src/land.rs#L355). | Нет отдельного результата чтения и последнего ожидания по одному ID отправки. |
+| Finding changed pages | [Selecting ranges and ask_once](../victory/crates/victory-gpu/src/host.rs#L7254) took in summary No. 14 6.8 ms, of which 2.0 ms for preparing the request. | Occurs before `nothing_new`. This is a separate timer. |
+| Update | In the same lists, `SPLIT[6]` gives 6.4 ms. [Package](../victory/crates/victory-gpu/src/host.rs#L10413) includes queries, checking, updating buffers and textures, and returning workers. There are also paths [outside packet counters](../victory/crates/victory-gpu/src/host.rs#L10481). | `rf_buf_ms` starts after the filter. You cannot add up employee time and parental call time. |
+| Preparing the transfer | [CB_SEND_TAKE](../victory/crates/victory-gpu/src/host.rs#L5706) covers the entire call. [Regular statistics](../victory/crates/victory-gpu/src/host/send.rs#L385) are updated after successful collection. In No. 14 it gave 19.8 MiB and 2.18 ms. | Early returns bypass the collection success counter. Source range bytes, unique versions, and copy queue bytes are not interchangeable. |
+| Reading and Waiting | [SEND_DIRECT](../victory/crates/victory-gpu/src/host/send.rs#L358) in control includes slicing large 64 KiB jobs, distribution and reading. [Pool](../victory/crates/victory-gpu/src/land.rs#L315) can wait in line, perform tasks itself and wait for [helpers](../victory/crates/victory-gpu/src/land.rs#L355) to leave. | There is no separate read result and last wait for one send ID. |
 
-В `a59cdca` нарезка происходит в `host/send.rs:313–320` до входа в `SEND_DIRECT` на строке 370. В обеих версиях внешний `CB_SEND_TAKE` охватывает подготовку. Дополнительно `shadow.rs::joined` уплотняет отсортированные диапазоны на месте и `host.rs::refresh_spans` заменяет временный вектор массивом. Сам фильтр свежести не менялся. Общий предок — `afce4bc`. Ветке опыта недостаёт и контрольного route gate. Сравнение одного вложенного таймера смешало бы эффект переноса границы с работой кода.
+In `a59cdca`, slicing occurs in `host/send.rs:313–320` before entering `SEND_DIRECT` on line 370. In both versions, the outer `CB_SEND_TAKE` covers the preparation. Additionally, `shadow.rs::joined` compacts the sorted ranges in place and `host.rs::refresh_spans` replaces the temporary vector with an array. The freshness filter itself has not been changed. Common ancestor - `afce4bc`. The experience branch also lacks a control route gate. Comparing a single nested timer would confuse the effect of boundary wrapping with the operation of the code.
 
-Из 84 файлов `result.json` под P на момент проверки у 66 есть ревизия, 44 относятся к контролю, ни один не подтверждает запуск `a59cdca`. Сопоставимой пары отправок нет. На этом локальный цикл завершён. Вернуться к изменению фильтра стоит при свидетельстве, что проверка задерживает нужную отправку. Нужны исход проверки, идентификатор отправки, версия диапазона, прочитанные байты и момент готовности последнего работника в одной сессии. Новые счётчики не добавлялись.
+Of the 84 files `result.json` under P at the time of verification, 66 have a revision, 44 are control files, and none confirm the launch of `a59cdca`. There is no comparable pair of submissions. This completes the local cycle. It is worth returning to changing the filter if there is evidence that the check is delaying the required sending. We need the outcome of the check, the sending identifier, the range version, the bytes read, and the moment the last worker is ready in one session. No new counters were added.
 
-## Повтор без стендов
+## Repeat without test rigs
 
-Из корня с Python 3.11+ и [локальным P](inventory.md). [Анализатор](../tools/audit_refresh.py) сверяет [контроль прогулок](../benchmarks/control.json) и [входы профиля](../benchmarks/refresh.json). Без архива доступна проверка синтетических примеров.
+From root with Python 3.11+ and [local P](inventory.md). [Analyzer](../tools/audit_refresh.py) checks [walk control](../benchmarks/control.json) and [profile inputs](../benchmarks/refresh.json). Without an archive, synthetic examples can be checked.
 
 ```sh
 python3 -B tools/audit_refresh.py "$P"
@@ -76,4 +76,4 @@ python3 -B -m unittest discover -s tools -p 'test_*.py'
 git diff c654066 a59cdca -- victory/crates/victory-gpu/src/{host.rs,host/send.rs,shadow.rs,watch.rs}
 ```
 
-[Набор для стенда 1](../benchmarks/stand1.md) дополнен четырьмя проверками свежести и записи через второй адрес. Эти проверки защищают корректность при будущем изменении фильтра. Исполнения на Windows в этом цикле не было.
+[The set for test rig 1](../benchmarks/stand1.md) is supplemented with four checks of freshness and recording through a second address. These checks protect correctness when the filter is changed in the future. There was no execution on Windows this cycle.

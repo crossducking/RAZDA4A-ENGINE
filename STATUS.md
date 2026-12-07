@@ -1,14 +1,14 @@
-# Engine R · срез P01 · 7 декабря 2026
+# Engine R · P01 snapshot · December 7, 2026
 
-В этой ветке исходники в [victory](victory/) соответствуют ручному прогону [HW-06 P01](benchmarks/hw06-game.md). Исследовательская ревизия `f471b9d` обозначает состояние кода до упаковки. Для получения этого кода достаточно клонировать опубликованный тег `engine-r-p01`. Подробности сборки и запуска в [README](README.ru.md).
+In this branch, the sources in [victory](victory/) correspond to the manual run of [HW-06 P01](benchmarks/hw06-game.md). Research revision `f471b9d` indicates the state of the code before packaging. To get this code, just clone the published tag `engine-r-p01`. Build and launch details in [README](README.md).
 
-## Следующий шаг · HW-06 · отделить эффект предчтения
+## Next step · HW-06 · separate the prefetch effect
 
-1. Проверить разброс двух контрольных прогулок с одинаковым исходным кэшем. Сохранить конфигурацию машины, версии драйвера, исходный объём свободной RAM, длительность прогона, число draws, пропуски, объём текстур и статус завершения.
-2. На том же диагностическом EXE сравнить A/P и P/A из [протокола](benchmarks/hw06.md). В профиле лаунчера настройки фиксированы. Экспортировать BAT после выбора игры и в двух копиях изменить только `VICTORY_DIRECT_PREFETCH` на 0 и 1. Между запусками вернуть одно исходное состояние тестовой копии. Не использовать рабочие сохранения для экспериментов.
-3. Проверить нативные p50/p99, число и длительность кадров свыше 150 мс, наличие объектов и задержку детализации. Отклонить гипотезу при росте задержки появления текстур или если эффект укладывается в разброс A/A. Зафиксировать как неопределённый результат при разной нагрузке.
-4. Отдельная задача — выяснить, какая работа GPU доступна до обновления буферов. [HW-07](benchmarks/hw07.md) дал противоположные результаты в двух парах. [Патч](experiments/hw07-early-submit.patch) в P01 не включён.
+1. Check the spread of two control walks with the same initial cache. Save machine configuration, driver versions, initial amount of free RAM, run duration, number of draws, skips, amount of textures and completion status.
+2. Using the same diagnostic EXE, compare A/P and P/A from [protocol](benchmarks/hw06.md). The settings in the launcher profile are fixed. Export BAT after selecting the game and in two copies change only `VICTORY_DIRECT_PREFETCH` to 0 and 1. Between runs, return one initial state of the test copy. Do not use working saves for experiments.
+3. Check native p50/p99, number and duration of frames over 150 ms, presence of objects and detail delay. Reject the hypothesis if the texture appearance delay increases or if the effect falls within the A/A spread. Record as an indeterminate result at different loads.
+4. A separate task is to find out what GPU work is available before updating the buffers. [HW-07](benchmarks/hw07.md) gave opposite results in two pairs. [Patch](experiments/hw07-early-submit.patch) in P01 is not included.
 
-## Как читать архив
+## How to read the archive
 
-[Реестр гипотез](research/hypotheses.md) и [журнал](research/experiments.md) содержат и прежние решения. Номера стендов, хеши экспериментальных ревизий и идентификаторы запусков нужны для сопоставления измерений. Приватные каталоги, исходные трассы, образы игры и настроенные стенды не поставляются. Для воспроизведения нужны свои входные данные. Никаких подключений к чужим машинам не требуется.
+[The register of hypotheses](research/hypotheses.md) and the [journal](research/experiments.md) also contain previous solutions. Test rig numbers, experimental revision hashes, and run IDs are needed to compare measurements. Private directories, source traces, game images and customized test rigs are not supplied. Reproduction requires its own input data. No connections to other people's machines are required.

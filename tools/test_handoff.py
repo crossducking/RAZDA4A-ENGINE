@@ -16,7 +16,7 @@ class Handoff(unittest.TestCase):
     def test_current_task_has_one_registry_entry(self):
         status = (ROOT / "STATUS.md").read_text(encoding="utf-8")
         registry = (ROOT / "research/hypotheses.md").read_text(encoding="utf-8")
-        tasks = re.findall(r"^## Следующий шаг · ([A-Z]+-\d+)", status, re.M)
+        tasks = re.findall(r"^## Next step · ([A-Z]+-\d+)", status, re.M)
         ids = re.findall(r"^\| ([A-Z]+-\d+) ·", registry, re.M)
         self.assertEqual(len(tasks), 1)
         self.assertEqual(len(set(ids)), len(ids))

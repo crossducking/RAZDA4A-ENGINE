@@ -1,46 +1,46 @@
-# Стенд 1 · проверка памяти без игры
+# Test rig 1 memory test without playing
 
-По локальной инвентаризации 5 декабря 2026 года (`V/stands/stand-1.md` и `V/probes/stand1-adapter/stand1-features.json`) там Windows 11, Ryzen 7 2700, 16 ГиБ RAM и RX 5700 XT с 8 ГиБ VRAM. Драйвер сообщил `MeshShaderTier=0` и `SamplerFeedbackTier=0`. Стенд годится для проверки поведения Windows и отдельно резервного пути отрисовки. Сравнивать на нём FPS, пропуски графических команд или пределы VRAM с [контролем стенда 2](README.md) нельзя без учёта различий путей и оборудования.
+According to local inventory on December 5, 2026 (`V/stands/stand-1.md` and `V/probes/stand1-adapter/stand1-features.json`) there is Windows 11, Ryzen 7 2700, 16 GiB RAM and RX 5700 XT with 8 GiB VRAM. The driver reported `MeshShaderTier=0` and `SamplerFeedbackTier=0`. Test rig is suitable for testing Windows behavior and separately the backup rendering path. It is impossible to compare FPS on it, omissions of graphics commands or VRAM limits with [control test rig 2](README.md) without taking into account the differences in paths and equipment.
 
-## Что подготовлено
+## What's prepared
 
-[Сценарий PowerShell](../tools/stand1-memory.ps1) выбирает существующие тесты по полным именам. Игровые данные и сохранения ему не нужны.
+[PowerShell script](../tools/stand1-memory.ps1) selects existing tests by fully qualified names. It doesn't need game data or saves.
 
-| Группа | Число | Что проверяет |
+| Group | Number | What checks |
 |---|---:|---|
-| victory-gpu | 17 | Пороги свободной памяти и commit, возврат после давления, бюджеты VRAM, повторное использование блоков, исключение повторного учёта, согласование пересекающихся записей CPU и GPU, границы буферов. Используются тестовые данные. |
-| victory-gpu, CPU-01 | 4 | [Неизменившийся диапазон и запись на его краях](../victory/crates/victory-gpu/src/host.rs#L13307), [новое отображение той же памяти](../victory/crates/victory-gpu/src/watch.rs#L5032), [видимость записи по другому адресу](../victory/crates/victory-gpu/src/watch.rs#L5048) и [сброс признака чистоты только у затронутого блока во всех отображениях](../victory/crates/victory-gpu/src/watch.rs#L5353). |
-| victory-hle | 3 | Отображение одних страниц по нескольким адресам, снятие отображения, объединение страниц и записи через границы выделений Win32. |
-| victory-pe | 4 | Разбор собственного Windows EXE, адреса, переполнение и повреждённый IAT. Эти тесты требуют PE-файла. |
-| WARP, по выбору | 1 | Сохранность диапазона разделяемой памяти после освобождения отображения. Требуется программный адаптер D3D12 WARP с Feature Level 12_0. Аппаратный путь RX 5700 XT проверяется отдельно. |
+| victory-gpu | 17 | Free memory and commit thresholds, return after pressure, VRAM budgets, block reuse, re-accounting exclusion, reconciliation of intersecting CPU and GPU records, buffer boundaries. Test data is used. |
+| victory-gpu, CPU-01 | 4 | [Unchanged range and writing at its edges](../victory/crates/victory-gpu/src/host.rs#L13307), [new mapping of the same memory](../victory/crates/victory-gpu/src/watch.rs#L5032), [visibility of recording at a different address](../victory/crates/victory-gpu/src/watch.rs#L5048) and [resetting the purity flag only for the affected block in all mappings](../victory/crates/victory-gpu/src/watch.rs#L5353). |
+| victory-hle | 3 | Displaying the same pages at multiple addresses, unmapping, merging pages, and writing across Win32 allocation boundaries. |
+| victory-pe | 4 | Parsing native Windows EXE, addresses, overflow and damaged IAT. These tests require a PE file. |
+| WARP, optional | 1 | Preservation of the shared memory range after the mapping is released. Requires D3D12 WARP software adapter with Feature Level 12_0. The RX 5700 XT hardware path is tested separately. |
 
-## Порядок для оператора
+## Operator order
 
-Стенды не опрашиваются и не выбираются автоматически. Для стенда 1 использовать отдельную рабочую копию с теми же исходниками Victory, что в `c654066`. Сначала сверить [статус](../STATUS.md) и [правила общей блокировки](../victory/AGENTS.md). Просмотр плана из корня в PowerShell не запускает Cargo.
+Test rigs are not polled or selected automatically. For test rig 1, use a separate working copy with the same Victory sources as in `c654066`. First check [status](../STATUS.md) and [general blocking rules](../victory/AGENTS.md). Viewing the plan from root in PowerShell does not launch Cargo.
 
 ```powershell
 .\tools\stand1-memory.ps1
 ```
 
-Для исполнения нужны установленный Rust по `victory/rust-toolchain.toml`, MSVC x64 с Windows SDK и кеш зависимостей. Проверить, что это стенд 1, задан общий `CARGO_TARGET_DIR`, путь `heavy.lock` совпадает с остальными запускателями и игра закрыта. Ключ `-RunOnStand1` не проверяет имя компьютера. Для нестандартного имени процесса передать `-OtherBusyNames` без расширения. Выполнить на самом стенде 1 только одну из команд. Вторая включает всю первую группу и WARP.
+To execute, you need Rust installed according to `victory/rust-toolchain.toml`, MSVC x64 with Windows SDK and a dependency cache. Check that this is test rig 1, the general `CARGO_TARGET_DIR` is set, the path `heavy.lock` matches the other launchers and the game is closed. The `-RunOnStand1` key does not check the computer name. For a non-standard process name, pass `-OtherBusyNames` without extension. Execute only one of the commands on test rig 1 itself. The second includes the entire first group and WARP.
 
 ```powershell
 .\tools\stand1-memory.ps1 -RunOnStand1
 .\tools\stand1-memory.ps1 -RunOnStand1 -IncludeWarp
 ```
 
-Сценарий создаёт общую блокировку только для запуска, не снимает чужую и проверяет занятые процессы. На время тестов `VICTORY_FILE_PHYSICAL=0` отключает собственные файлы подложки XMem. Прежнее значение восстанавливается. Cargo работает с `--locked --offline`. Группы запускаются последовательно, в каждом тестовом процессе один поток тестов. При ошибке, пропуске или отсутствии подтверждения для любого имени выполнение останавливается. Отсутствие зависимостей или WARP фиксировать отдельно от ошибки логики.
+The script creates a general lock only for startup, does not remove someone else's and checks for busy processes. During tests, `VICTORY_FILE_PHYSICAL=0` disables its own XMem background files. The previous value is restored. Cargo works with `--locked --offline`. Groups are launched sequentially, with one test thread in each test process. If there is an error, omission, or lack of confirmation for any name, execution stops. Missing dependencies or WARP should be reported separately from the logic error.
 
-Успех — 24 проверки памяти и 4 проверки PE, при выборе WARP ещё одна. В журнал передать ревизию, группы, числа и первое отклонение. Сырые журналы оставить вне Git. Даже полный успех не отвечает на вопрос о расходе RAM в игре. Следующий осмысленный опыт для памяти — сопоставление выделения, всех его отображений и последнего читателя в одном процессе, см. [MEM-01 и MEM-03](../research/hypotheses.md).
+Success - 24 memory checks and 4 PE checks, when selecting WARP one more. Transfer the revision, groups, numbers and the first deviation to the journal. Leave raw logs outside of Git. Even complete success does not answer the question of RAM consumption in the game. The next meaningful experience for memory is mapping the selection, all its mappings and the last reader in one process, see [MEM-01 and MEM-03](../research/hypotheses.md).
 
-## Что проверено локально 6 декабря
+## What was tested locally on December 6
 
-- В исходниках найдены все 29 тестов. На Mac прошёл `cargo check --offline --locked --target x86_64-pc-windows-msvc --tests -p victory-gpu -p victory-hle -p victory-pe --features blake3/pure` из каталога Victory. Локально нет ассемблера MSVC `ml64.exe`, поэтому для проверки использован переносимый BLAKE3. Манифесты и штатные настройки сборки не менялись.
-- На Mac в библиотеках core, formats, pe и shader прошли 325 тестов (15 + 51 + 32 + 227), 7 штатно пропущены. Все 4 ошибки приходятся на [чтение собственного файла](../victory/crates/victory-pe/src/image.rs#L445) в формате Mach-O вместо PE. Они оставлены в наборе Windows без ослабления проверок.
-- PowerShell на машине аудита отсутствует. Результаты выполнения на Windows приведены ниже.
+- All 29 tests were found in the source code. On Mac I passed `cargo check --offline --locked --target x86_64-pc-windows-msvc --tests -p victory-gpu -p victory-hle -p victory-pe --features blake3/pure` from the Victory catalog. There is no MSVC `ml64.exe` assembler locally, so the portable BLAKE3 was used for testing. Manifests and standard assembly settings have not changed.
+- On Mac, 325 tests (15 + 51 + 32 + 227) were passed in the core, formats, pe and shader libraries, 7 were routinely skipped. All 4 errors are due to [reading native file](../victory/crates/victory-pe/src/image.rs#L445) in Mach-O format instead of PE. They are left in the Windows set without weakening the checks.
+- PowerShell is missing on the audit machine. The results of running on Windows are shown below.
 
-## Результаты Windows 6 декабря
+## Windows results December 6
 
-На контроле `c654066` прошли 28 из 29 проверок, включая WARP. В группе GPU успешна 21 из 22, отдельно прошли 3 из 3 HLE и 4 из 4 PE. Тест ожидал бюджет 2 816 МиБ, в профиле Series S для этих входов задано 2 560 МиБ. В экспериментальной ветке исправлено ожидание теста. В проверяемых профилях объём задан как прежде.
+`c654066` passed 28 out of 29 checks, including WARP. In the GPU group, 21 out of 22 were successful, 3 out of 3 HLE and 4 out of 4 PE passed separately. The test expected a budget of 2816 MiB; in the Series S profile, these inputs are set to 2560 MiB. Test waiting has been fixed in the experimental branch. In the profiles being checked, the volume is set as before.
 
-Ветка `codex/upload-reliability` содержит расширенный сценарий и соответствующие исходники. Версия `c8073ce` прошла 36 из 36, версия `6525f80` — 48 из 48 с WARP. Для повторения брать сценарий и тесты из одной ревизии. [Данные проверки](../research/experiments.md) относятся к поведению при отказах и к разбору PE. Критерии проверки в игре определены в [протоколе](README.md).
+The `codex/upload-reliability` branch contains the extended script and the corresponding sources. Version `c8073ce` passed 36 out of 36, version `6525f80` passed 48 out of 48 with WARP. To repeat, take the script and tests from the same revision. [Test data](../research/experiments.md) relates to fault behavior and PE parsing. The game's verification criteria are defined in [protocol](README.md).

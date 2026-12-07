@@ -1,41 +1,41 @@
-# Как работает команда
+# How the command works
 
-Назначения действуют на конкретную задачу. Один исполнитель может совмещать несколько функций. Автор крупной оптимизации не проводит её окончательную проверку. Статус показывает занятые направления и оставшиеся задания.
+Assignments are for a specific task. One performer can combine several functions. The author of a major optimization does not conduct a final check of it. The status shows busy directions and remaining tasks.
 
-| Роль | Ответственность | Что передать ведущему |
+| Role | Responsibility | What to tell the presenter |
 |---|---|---|
-| Ведущий архитектор | Контроль, очередь, пределы параллелизма, сведение данных, решения в рамках цели | Короткий статус, ограничения, следующий проверяемый вопрос |
-| Память | Разделить commit, резидентность, видеопамять, алиасы и копии | Карта владельцев и количественно определённые пробелы |
-| CPU | Производители команд, загрузка потоков, время исполнения и ожидания | Цепочка блокировки, пробуждения и работы с общей шкалой времени |
-| GPU | Очереди, зависимости, полнота команд и результата | Интервалы GPU, последняя запись и обязательный читатель |
-| Стриминг | Архив, декодирование, размещение и повторная загрузка | Путь ресурса с объёмами и очередями |
-| Измерения | Условия запуска, происхождение, сопоставимость и цена записи | Повторяемый расчёт, отклонённые выборки и причины |
-| Независимый рецензент | Попытка опровергнуть вывод, проверка альтернативных причин | Проверенные исходные события, расхождения и вердикт |
+| Lead Architect | Control, queue, limits of parallelism, data convergence, decisions within the framework of the goal | Short Status, Limitations, Next Testable Question |
+| Memory | Separate commit, residency, video memory, aliases and copies | Ownership Map and Quantified Gaps |
+| CPU | Instruction Producers, Thread Loading, Execution Times and Waits | Chain of blocking, waking and working with a common timeline |
+| GPU | Queues, dependencies, completeness of commands and results | GPU Intervals, Latest Post and Required Reader |
+| Streaming | Archive, decode, host and re-upload | Resource path with volumes and queues |
+| Measurements | Launch conditions, origin, comparability and entry price | Repeatable calculation, rejected samples and reasons |
+| Independent Reviewer | Attempting to refute a conclusion, testing alternative causes | Verified background events, discrepancies and verdict |
 
-## Распределение работы на автономном этапе
+## Distribution of work in the autonomous stage
 
-Ведущий ставит проверяемый вопрос, назначает исполнителей, разбирает спорные результаты и принимает решение по эксперименту. Исполнитель 6.1 Sol ведёт сборку и серийные прогоны, перенос журналов, сверку имён, хешей и расчёт сводок. У каждого стенда свой оператор из [статуса](../STATUS.md). Передача следующему оператору включает состояние последнего процесса, сессию, блокировку, место хранения результатов и незавершённые действия.
+The facilitator poses the question being tested, appoints performers, sorts out controversial results and makes a decision on the experiment. Executor 6.1 Sol carries out assembly and serial runs, transfer of logs, reconciliation of names, hashes and calculation of summaries. Each test rig has its own operator from [status](../STATUS.md). The transfer to the next statement includes the state of the last process, session, lock, where results are stored, and pending actions.
 
-Исполнитель возвращает ревизию, способ проверки, исходные агрегаты, ошибки и ограничения. Если внешняя сессия оборвалась, перед повтором он проверяет дочерний процесс, планировщик, журнал и блокировку. Рецензент сверяет код и первичные данные. Ведущий возвращает исполнителю конкретный контрпример с условием приёмки. При остановке одного стенда продолжаются разрешённые задачи на других машинах.
+The executor returns the revision, verification method, initial units, errors and restrictions. If an external session is terminated, it checks the child process, scheduler, log, and lock before retrying. The reviewer checks the code and primary data. The presenter returns to the performer a specific counterexample with an acceptance condition. When one test rig is stopped, resolved tasks on other machines continue.
 
-## Поручение
+## Order
 
-Ведущий резервирует в STATUS одну строку с ID, ролью, границами записи, базой и условием завершения. Агент получает ссылки на входные данные и вопрос, но не обязательный вывод. Общая ветка годится для независимых документов. Для альтернативного кода нужна своя рабочая копия от указанного SHA. Параллельные команды не записывают один файл. Слот освобождается после передачи результата или явной остановки.
+The master reserves one row in STATUS with ID, role, record boundaries, base and termination condition. The agent receives references to the input and question, but not the required output. A shared branch is suitable for independent documents. The alternative code needs its own working copy from the specified SHA. Parallel commands do not write to the same file. The slot is released after the result is passed or after an explicit stop.
 
-**Пример задания.** MEM-01, память, только локальный анализ. Сверить владельцев трёх групп регионов по сохранённой карте и журналам той же сессии. Вернуть долю с подтверждённым источником и остаток по непересекающимся основаниям. Если журнал не различает владельцев, указать предел метода и закончить цикл без запуска новой трассы.
+**Task example.** MEM-01, memory, local analysis only. Verify the owners of three groups of regions using the saved map and logs of the same session. Return the share with a confirmed source and the remainder on non-overlapping grounds. If the log does not differentiate between owners, specify a method limit and end the loop without starting a new trace.
 
-## Что считается результатом
+## What is considered a result
 
-Одна запись включает ID, ревизию и режим, предположение и опровержение, входные файлы, расчёт, результат с единицами, конкурирующее объяснение и решение. Отдельно указать изменённые пути и стоимость наблюдения. Для повторного открытия отклонённого решения нужна новая предпосылка. Правки общих правил оформляет ведущий со ссылкой на решение. История старой версии остаётся в Git.
+One entry includes ID, revision and mode, assumption and refutation, input files, calculation, result with units, competing explanation and solution. Separately indicate the changed paths and the cost of observation. To reopen a rejected solution, a new prerequisite is needed. Changes to the general rules are made by the presenter with reference to the decision. The history of the old version remains in Git.
 
-## Передача в новый чат
+## Transfer to new chat
 
-1. Проверить ветку, отсутствие случайных изменений и ссылки на материалы. Записать завершённую работу, занятость и один следующий шаг. Вне Git сохранять только закрытые входные материалы.
-2. Агент без истории получает только корень проекта и фразу «Продолжай работу над Engine R». В проверочном режиме он ограничен чтением. Попросить назвать цель, контроль, источник доказательств, действующие запреты, незакрытый вопрос и способ его опровергнуть.
-3. Сверить ответы с журналом и реальными файлами. Если теряется условие или агент начинает с устаревшей ветки, исправить место входа и повторить проверку. Для текущей задачи см. [статус](../STATUS.md).
+1. Check the branch for any accidental changes and links to materials. Record completed work, employment, and one next step. Outside of Git, only save private input materials.
+2. An agent without history receives only the project root and the phrase “Continue working on Engine R.” In test mode it is limited to reading. Ask to name the purpose, control, source of evidence, current prohibitions, an open question and a way to refute it.
+3. Check the answers with the log and real files. If a condition is lost or the agent starts from an outdated branch, correct the entry location and repeat the check. For the current task, see [status](../STATUS.md).
 
-Владельцу сообщаем существенные изменения по ходу работы. Итог сообщает вывод и доказательства, ограничения и ближайший шаг. Внутренние обсуждения агентов не заменяют запись решения.
+We inform the owner of significant changes as work progresses. The summary communicates the conclusion and evidence, limitations and next step. Internal agent discussions are not a substitute for recording a decision.
 
-## Проверка 6 декабря 2026 года
+## Reviewed December 6, 2026
 
-Два независимых агента без истории последовательно восстановили состояние по файлам. Первый нашёл контроль и задачу MEM-01. После закрытия проверки 82 оснований второй назвал CPU-02, указал все пять файлов трасс, условие остановки, запрет доступа к стенду и свободные слоты. Проверка проходила в режиме чтения. Состав решений, относительные ссылки, манифест и соответствие следующего задания реестру проверяются также [локальными тестами](../tools/test_handoff.py).
+Two independent agents without history sequentially reconstructed the state from the files. The first one found the control and task MEM-01. After closing the check of 82 bases, the second called CPU-02, indicated all five trace files, the stopping condition, denying access to the test rig and free slots. The test took place in reading mode. The composition of the solutions, relative links, manifest and compliance of the next task with the registry are also checked by [local tests](../tools/test_handoff.py).

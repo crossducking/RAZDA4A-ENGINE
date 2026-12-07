@@ -12,5 +12,5 @@ If a launch fails, see logs/last_run.log. Share only sanitized aggregates.
 Back up data/ before updating. The pagefile helper is optional and changes
 Windows settings. It is not required to build or to check the package.
 
-Русская инструкция и результаты
-https://github.com/crossducking/RAZDA4A-ENGINE/blob/engine-r-p01/README.ru.md
+Instructions and results
+https://github.com/crossducking/RAZDA4A-ENGINE/blob/engine-r-p01/README.md

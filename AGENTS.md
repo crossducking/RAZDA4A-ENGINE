@@ -1,7 +1,7 @@
 # Engine R P01
 
-Начать с [README](README.ru.md) и [статуса](STATUS.md). Вложенный каталог [victory](victory/) содержит импортированный проект. Для P01 базой служит тег `engine-r-p01` этого репозитория. Упоминания старых веток и Wave в документах Victory относятся к предыдущим версиям. Сохранять лицензии и [политику материалов](victory/docs/asset-policy.md).
+Start with [README](README.md) and [status](STATUS.md). The subdirectory [victory](victory/) contains the imported project. For P01, the base is the tag `engine-r-p01` of this repository. Mentions of old branches and Wave in the Victory docs refer to previous versions. Maintain licenses and [materials policy](victory/docs/asset-policy.md).
 
-Одна гипотеза на эксперимент. До работы записать метрику, альтернативное объяснение и критерий опровержения. Следовать [протоколу измерений](benchmarks/README.md). Сравнивать полный кадр, качество и скорость появления ресурсов. Сохранять отрицательные результаты в [журнале](research/experiments.md). Проверять значимые выводы независимо по исходным данным.
+One hypothesis per experiment. Before work, write down the metric, alternative explanation and refutation criterion. Follow [measurement protocol](benchmarks/README.md). Compare full frame, quality and speed of resource appearance. Store negative results in [log](research/experiments.md). Test significant conclusions independently against the original data.
 
-Нет игровых данных, производных ресурсов, закрытых инструментов стенда, адресов машин, секретов, сохранений, логов или дампов в коммитах. Использовать отдельные рабочие копии, держать игровые данные вне репозитория. Сборку и тесты запускать по очереди при закрытой игре. Инструкции по проверке приведены в корневом README.
+Do not commit game data, derived assets, private test rig tools, machine addresses, credentials, saves, logs or dumps. Use separate working copies, keep game data outside the repository. Run the build and tests one by one with the game closed. Verification instructions are provided in the root README.

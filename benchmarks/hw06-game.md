@@ -1,57 +1,57 @@
-# HW-06 · ручная прогулка с предварительным чтением
+# HW-06 · manual walk with prefetch
 
-7 декабря 2026 · Стенд 2 · P01 · [Кадры и ресурсы](hw06-game.csv) · [Очередь и время подготовки](hw06-queue.csv) · [Изолированные копии](hw06.md)
+December 7, 2026 · Test rig 2 · P01 · [Frames and resources](hw06-game.csv) · [Queue and preparation time](hw06-queue.csv) · [Isolated copies](hw06.md)
 
-**Прогулка прошла заметно ровнее прежних.** Владелец отметил, что исчезли постоянные провалы при каждом шаге, остались отдельные пики. На активном участке за 155 с зарегистрированы 2 447 кадров, 15,79 FPS, 28 интервалов более 150 мс. Два самых длинных кадра заняли 2,24 и 1,23 с. В последние 55 с было два интервала более 150 мс, 16,31 FPS, p99 115,6 мс. Одной прогулки недостаточно для оценки вклада предварительного чтения.
+**The walk was noticeably smoother than earlier runs.** The owner reported that the repeated drops on almost every step had disappeared, with occasional spikes remaining. The active 155-second window contained 2447 frames, averaging 15.79 FPS, with 28 frame intervals above 150 ms. The two longest intervals were 2.24 and 1.23 s. The last 55 s contained two intervals above 150 ms, with 16.31 FPS and p99 115.6 ms. One walk cannot isolate the contribution of prefetch.
 
-## Что сравнивали
+## What were compared
 
-P01 — `codex/direct-read-ahead` на `f471b9d` от `7952976`, EXE `8B01FAAF5609`. Серия S, FG выключен, `VICTORY_DIRECT_PREFETCH=1`, `VICTORY_DIRECT_BURST=0`, `VICTORY_FILE_PHYSICAL=1`. Те же 110 параметров, что в ручном контроле R01 после замены корней копий, плюс два новых переключателя. Совпадают исходный тестовый сейв, отпечаток прогрева, библиотека драйвера, 5 048 готовых конвейеров. До старта свободно 10 764 МиБ RAM против 10 524 МиБ у R01. Одна копия игры, без инъекции ввода. P01 записана с лёгкими счётчиками движка и секундной выборкой системы, без WPR. В R01 и N01 была и системная трассировка. Накладные расходы отдельно не измерялись.
+P01 - `codex/direct-read-ahead` to `f471b9d` from `7952976`, EXE `8B01FAAF5609`. Series S, FG off, `VICTORY_DIRECT_PREFETCH=1`, `VICTORY_DIRECT_BURST=0`, `VICTORY_FILE_PHYSICAL=1`. The same 110 parameters as in the R01 manual control after replacing the copy roots, plus two new switches. The original test save, warm-up fingerprint, driver library, and 5048 compiled pipelines match. Before launch, 10764 MiB of RAM is free versus 10524 MiB for R01. One copy of the game, no input injection. P01 is recorded with light engine counters and system second sampling, without WPR. In R01 and N01 there was also a system trace. Overhead costs were not measured separately.
 
-Точка ноль ручных прогулок — первый из шести последовательных успешных Present с mesh и минимум 3 000 draws. В P01 это 92,287 с от начала pacing, в R01 — 95,613 с, в N01 — 85,481 с. Полные 100 с взяты по прежней методике с 10-й до 110-й секунды. Отдельно от 60-й секунды выросли число draws и объём подгрузки. Поэтому показываем и активный отрезок до 215 с. Фактическая позиция персонажа не записывалась. Время начала последнего автоматического S01 определено его маршрутным маркером, другая точка отсчёта.
+The reference point for manual walks are the first of six consecutive successful Presents with mesh and a minimum of 3000 draws. In P01 it is 92.287 s from the start of pacing, in R01 - 95.613 s, in N01 - 85.481 s. The full 100 s were taken using the same method from the 10th to the 110th second. Separately from the 60th second, the number of draws and the loading volume increased. Therefore, we also show the active segment up to 215 s. The character's actual position was not recorded. The start time of the last automatic S01 is determined by its route marker, another reference point.
 
-| Ручная прогулка и окно, с | FPS | Кадры >150 мс / всего | Сумма >150 мс, с | p50 / p99, мс | CPU игры / GPU 3D, % | Текстуры, МиБ |
+| Manual walk and window, s | FPS | Frames >150ms/total | Sum >150 ms, s | p50 / p99, ms | Game CPU / GPU 3D, % | Textures, MiB |
 |---|---:|---:|---:|---:|---:|---:|
-| R01, 10–110, без предчтения | 12,02 | 91 / 1 202 | 31,61 | 59,9 / 526,2 | 58,1 / 33,6 | 4 436 |
-| N01, 10–110, выключен также файл XMem | 8,96 | 162 / 896 | 56,59 | 62,3 / 879,0 | 35,6 / 17,9 | 2 450 |
-| P01, 10–110 | 18,84 | 15 / 1 884 | 5,38 | 50,9 / 142,6 | 66,1 / 51,2 | 1 383 |
-| P01, 60–160 | 15,50 | 26 / 1 550 | 10,18 | 56,2 / 198,5 | 74,2 / 49,4 | 2 858 |
-| P01, 60–215 | 15,79 | 28 / 2 447 | 10,98 | 57,5 / 171,8 | 76,0 / 50,8 | 4 386 |
+| R01, 10–110, without prefetch | 12.02 | 91 / 1202 | 31.61 | 59.9 / 526.2 | 58.1 / 33.6 | 4436 |
+| N01, 10–110, XMem file also disabled | 8.96 | 162 / 896 | 56.59 | 62.3 / 879.0 | 35.6 / 17.9 | 2450 |
+| P01, 10–110 | 18.84 | 15 / 1884 | 5.38 | 50.9 / 142.6 | 66.1 / 51.2 | 1383 |
+| P01, 60–160 | 15.50 | 26 / 1550 | 10.18 | 56.2 / 198.5 | 74.2 / 49.4 | 2858 |
+| P01, 60–215 | 15.79 | 28 / 2447 | 10.98 | 57.5 / 171.8 | 76.0 / 50.8 | 4386 |
 
-В первые 50 с общего окна P01 прошла при 21,9 FPS без тяжёлых кадров. В этот период было загружено 132 МиБ текстур против 1 324 МиБ в R01. За вторые 50 с разница значительно меньше. У R01 и P01 соответственно 15,38 и 15,78 FPS, 22 и 15 тяжёлых кадров общей длительностью 5,46 и 5,38 с. За те же 50 с время `take` на кадр составило 5,43 и 6,94 мс по полным отчётам. Прирост в среднем за первые 100 с нельзя приписать переключателю. Доступная RAM в этом окне у P01 была выше, медианы 3 823 и 1 318 МиБ.
+In the first 50 seconds of the general window, P01 ran at 21.9 FPS without heavy frames. During this period, 132 MiB of textures were loaded versus 1324 MiB in R01. For the second 50 s the difference is much less. R01 and P01 have 15.38 and 15.78 FPS, respectively, 22 and 15 heavy frames with a total duration of 5.46 and 5.38 seconds. Over the same 50 s, the `take` time per frame was 5.43 and 6.94 ms according to full reports. The increase on average over the first 100 s cannot be attributed to the switch. The P01 had higher available RAM in this window, with medians of 3823 and 1318 MiB.
 
-**С последним S01** сравнили окна 60,75–115 с. У P01 15,91 FPS и 16 тяжёлых кадров за 5,72 с их суммарной длительности. У S01 5,47 FPS и 70 за 39,09 с. Среднее число draws 6 221 и 7 320, текстуры 1 458 и 314 МиБ. S01 использовал раздельный план HW-05 и автоматический маршрут. Поэтому это ориентир для оценки ощущения от прогулки.
+**Comparison with the latest S01 run.** Both runs were evaluated over [60.75 s, 115 s). P01 achieved 15.91 FPS with 16 long frames totaling 5.72 s. S01 achieved 5.47 FPS with 70 long frames totaling 39.09 s. Average draws per frame were 6221 and 7320, and texture volumes were 1458 and 314 MiB. S01 used the HW-05 split plan and an automated route. This comparison therefore provides context for the subjective walking experience, without isolating the prefetch effect.
 
-P01 за 60–215 с сохранила фокус в 301 замере, все Present успешны, активных PSO в срезах нет. Mesh записан в 2 381 кадре, 39 кадров с нулём draws. Рост счётчика пропусков составил 375 651. Эти показатели не подтверждают полноту визуальной сцены. Объём текстур — разность счётчиков, время появления нужного уровня детализации не установлено. Медианы по 154 системным отсчётам — 2 412 МиБ доступной RAM, 12 321 МиБ выделенной и 2 929 МиБ общей памяти GPU. Минимум свободной RAM 1 815 МиБ.
+P01 for 60–215 s maintained focus in 301 measurements, all Presents were successful, there were no active PSOs in the slices. Mesh recorded in 2381 frames, 39 frames with zero draws. The increase in the skip counter was 375651. These indicators do not confirm the completeness of the visual scene. The volume of textures is a difference in counters; the time for the appearance of the required level of detail has not been established. The medians over 154 system samples are 2412 MiB of available RAM, 12321 MiB of dedicated and 2929 MiB of shared GPU memory. Minimum free RAM 1815 MiB.
 
-## Где GPU остаётся без команд
+## Where the GPU is left without commands
 
-Счётчик `CARD_CLOCK_US` в `victory-gpu/src/host.rs` опирается на fence очереди Victory. Он оценивает время от обнаружения завершения последней отправки до следующей. Это оценка для одной очереди с задержкой пробуждения наблюдателя. Общую занятость видеокарты по этому счётчику установить нельзя. В таблице — взвешенные средние миллисекунды на кадр по полным отчётам, границы которых удалось однозначно восстановить. Времена пересекаются. Столбец «из них» — часть времени пустой очереди с работой потока отправки.
+The counter `CARD_CLOCK_US` in `victory-gpu/src/host.rs` rests on the Victory queue fence. It estimates the time from detecting the completion of the last send to the next one. This is an estimate for a single queue with observer wake-up delay. The total occupancy of the video card cannot be determined using this counter. The table shows the weighted average milliseconds per frame for full reports, the boundaries of which were unambiguously restored. Times intersect. The “of them” column is the part of the empty queue time with the submitter thread running.
 
-| P01, с | Кадров | Кадр | Очередь пуста | Из них отправитель работает | Подготовка копий | Обновление | Отправитель ждёт GPU |
+| P01, with | Frames | Frame | Queue empty | Of these, the sender works | Preparing copies | Update | The sender is waiting for the GPU |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| 60–215 | 2 412 | 63,55 | 29,12 | 17,22 | 9,09 | 9,45 | 2,08 |
-| 65–80 | 153 | 91,20 | 56,39 | 36,71 | 19,03 | 20,03 | 2,52 |
-| 90–105 | 277 | 52,22 | 21,45 | 13,84 | 7,06 | 8,25 | 1,50 |
+| 60–215 | 2412 | 63.55 | 29.12 | 17.22 | 9.09 | 9.45 | 2.08 |
+| 65–80 | 153 | 91.20 | 56.39 | 36.71 | 19.03 | 20.03 | 2.52 |
+| 90–105 | 277 | 52.22 | 21.45 | 13.84 | 7.06 | 8.25 | 1.50 |
 
-Приоритет для обычного кадра — проверить, можно ли отправить готовую часть списка, пока CPU подготавливает данные для более поздних команд. Начать с границ зависимостей и момента первого чтения обновляемых данных, использовать существующий план refresh. Не переносить через запись в тот же диапазон, конфликт ресурсов или обязательное ожидание. Измерить пустую очередь, затраты CPU на кадр, число отправок и совпадение результата. Время пустой очереди не равно достижимому ускорению. При росте лишних отправок, задержке текстур или отсутствии сокращения пустой очереди отказаться от такого разделения.
+The priority for a normal frame is to check whether the finished part of the list can be sent while the CPU prepares data for later instructions. Start with the boundaries of dependencies and the moment of the first reading of the updated data, use the existing refresh plan. Do not transfer via write to the same range, resource conflict, or mandatory wait. Measure queue emptyness, CPU cost per frame, number of sends, and result match. The empty queue time is not equal to the achievable speedup. If there is an increase in unnecessary sendings, texture delays, or the empty queue is not being reduced, abandon this division.
 
-## Почему остались пики
+## Why are there any peaks left?
 
-Из 10,98 с тяжёлых интервалов в активном окне 3,95 с пересекались с длинными submit, 3,32 с — с `send_take` или `refresh` на отправителе. Ещё 7,03 с лежат вне зарегистрированных длинных submit. Учтены участки от 2 мс, короткие операции, выполнение других потоков и ожидания вне этих меток не классифицированы.
+Of the 10.98 s of heavy intervals in the active window, 3.95 s intersected with long submits, 3.32 s with `send_take` or `refresh` on the sender. Another 7.03 s lie outside the registered long submits. Sections from 2 ms are taken into account, short operations, execution of other threads and waits outside these labels are not classified.
 
-| Конец кадра от появления мира, с | Кадр, мс | В длинных submit, мс | В send_take, мс | В refresh, мс |
+| End of frame from the appearance of the world, with | Frame, ms | In long submit, ms | In send_take, ms | In refresh, ms |
 |---|---:|---:|---:|---:|
-| 134,478 | 2 244,2 | 23,2 | 0,0 | 0,0 |
-| 73,202 | 1 227,9 | 1 175,7 | 0,0 | 1 162,4 |
-| 148,279 | 740,3 | 56,4 | 26,9 | 3,1 |
-| 77,018 | 693,7 | 42,2 | 12,7 | 2,0 |
-| 73,736 | 534,4 | 525,6 | 306,6 | 204,5 |
+| 134.478 | 2244.2 | 23.2 | 0.0 | 0.0 |
+| 73.202 | 1227.9 | 1175.7 | 0.0 | 1162.4 |
+| 148.279 | 740.3 | 56.4 | 26.9 | 3.1 |
+| 77.018 | 693.7 | 42.2 | 12.7 | 2.0 |
+| 73.736 | 534.4 | 525.6 | 306.6 | 204.5 |
 
-В девяти полных периодах отчётности внутри 60–215 с (135,08 с) Windows приняла подсказки на 322,625 МиБ при 55 415 МиБ прямых копий. Это около 0,58% по объёму. Из 759 029 проб отсутствовали 33 774, запросов дополнительного пула не было. Подсказки действительно срабатывают. Малый объём может приходиться на особенно дорогие страницы, физический ввод этим счётчиком не измерен. В 65–80 с нет ни одного целиком попавшего внутрь периода, привязать к этому пику число подсказок нельзя.
+In nine full reporting periods within 60–215 s (135.08 s), Windows accepted 322.625 MiB of hints with 55415 MiB of direct copies. This is about 0.58% by volume. Of the 759029 samples, 33774 were missing and there were no additional pool requests. The tips really work. The small volume may be on particularly expensive pages; physical input is not measured by this counter. In 65–80 s there is not a single period that completely falls within the period; it is impossible to attach the number of clues to this peak.
 
-## Воспроизведение и решение
+## Reproduction and solution
 
-[Разбор кадров](../tools/hw06/walk.py) принимает метку, каталог прогона, файл секундных выборок или дефис для автопрогона, затем пары границ. Для таблицы пиков использовать `60 215 --worst 6`. [Разбор очереди](../tools/hw06/queue_meter.py) получает метку, каталог и пары границ. Использует восстановление полных отчётов по HW-03. Оба скрипта выполнялись на стенде. Проверены границы кадров, счётчики, потерянные метки, единственный отправитель и остаток привязки QPC для 60–215 с в P01 до 0,0006 мс. Агрегаты всех 12 окон P01 воспроизведены повторно. Внешняя проверка сопоставила серии и ограничения.
+[Frame parsing](../tools/hw06/walk.py) accepts a label, a run directory, a second samples file or a hyphen for an autorun, then pairs of boundaries. For the peak table use `60 215 --worst 6`. [Parsing queue](../tools/hw06/queue_meter.py) gets label, directory and bound pairs. Uses recovery of full reports for HW-03. Both scripts were executed on test rig. Checked frame boundaries, counters, lost tags, single sender, and QPC binding remainder for 60-215 s in P01 to 0.0006 ms. The units of all 12 P01 windows are replayed. External review compared series and limits.
 
-P01 завершена по сигналу владельца, код выхода 0. Установленная игра и сохранения не менялись. Оставить P кандидатом. Чтобы оценить именно предварительное чтение, нужен контроль A на том же EXE и сопоставимом участке, затем обратный порядок. Сравнивать объём подгрузки, первые тяжёлые обращения, доступную память, состав сцены и запаздывание деталей. Причины пика в 2,24 с исследовать отдельно.
+P01 completed by owner signal, exit code 0. The installed game and saves have not been changed. Leave P as a candidate. To evaluate the preliminary reading, you need control A on the same EXE and a comparable section, then the reverse order. Compare loading volume, first heavy calls, available memory, scene composition and detail lag. The reasons for the peak at 2.24 s should be investigated separately.

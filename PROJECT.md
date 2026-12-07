@@ -1,13 +1,13 @@
-# Проект Engine R
+# Engine R Project
 
-**Назначение.** Запуск целевой игры для Xbox Series X|S, целевая версия 1.0.2.1, на Windows x64. Рабочая основа — Rust-проект Victory и нативный код игры. Реализация подбирается под реальное поведение игры. Исторический рубеж первого кадра и исходное намерение писать на C++ сохранены в `git show 2cea4d4:README.md`.
+**Purpose.** Launch the target game for Xbox Series X|S, target version 1.0.2.1, on Windows x64. The working basis is the Victory Rust project and the native game code. The implementation is tailored to the actual behavior of the game. The historical milestone of the first frame and the original intention to write in C++ are preserved in `git show 2cea4d4:README.md`.
 
-**Первый игровой рубеж.** Устойчивые 30 нативных кадров/с в движении по городу при профиле Series S на стенде 2 с 16 ГиБ RAM. Ориентир интервала — 33,33 мс. Среднее за один короткий отрезок не доказывает устойчивость. Показываем полный маршрут, обычный кадр, длинные паузы, повторы, холодный запуск и долгую сессию раздельно. Численные допуски для редких пауз и длительной игры ещё не утверждены.
+**First gaming milestone.** Steady 30 native fps while driving around the city with Series S profile on test rig 2 with 16 GiB RAM. The benchmark interval is 33.33 ms. The average over one short period does not prove stability. We show the full route, normal frame, long pauses, repetitions, cold start and long session separately. Numerical tolerances for rare pauses and long games have not yet been approved.
 
-**Что сохраняем.** Порядок и видимость записей, версии до последнего читателя, смысл команд, ввод, подгрузку и качество мира. Качество самого контроля требует проверки. Восстановление изображения с потерей скорости отражаем как исправление и отдельный долг. В основной зачёт не входят генерация кадров, потеря объектов, упрощение графики и отключение проходов.
+**What we save.** The order and visibility of records, versions to the last reader, the meaning of commands, input, loading and quality of the world. The quality of the control itself requires verification. Restoring an image with a loss of speed is reflected as a correction and a separate duty. The main score does not include frame generation, loss of objects, simplified graphics and disabling passages.
 
-**Что разрешено менять.** Внутренний механизм, границы подсистем, представление данных, операции и аппаратные пути. Сначала доказательство проблемы и условия эквивалентности. Затем изолированная альтернатива, сравнение с сохранённым контролем, независимая проверка и решение владельца о крупной замене.
+**What is allowed to change.** Internal mechanism, subsystem boundaries, data representation, operations and hardware paths. First, the proof of the problem and the equivalence conditions. Then the isolated alternative, comparison with the retained control, independent verification and the owner's decision on a major replacement.
 
-**Как судим о памяти.** По назначению, времени жизни, перекрытиям и стоимости обслуживания. Меньший пул может увеличить повторные загрузки. Требуем объяснить большие расходы и явно оставлять неизвестный остаток в каждой системе учёта.
+**How ​​we judge memory.** By purpose, lifetime, overlap and cost of maintenance. A smaller pool may increase repeat downloads. We demand that large expenses be explained and that an unknown balance be clearly left in each accounting system.
 
-[Запись 44 решений](decisions/0001-engineering.md) хранит исходные договорённости. [Статус](STATUS.md) описывает фактическое состояние. [Порядок работы](AGENTS.md) задаёт действия команды.
+[Record 44 decisions](decisions/0001-engineering.md) stores the original agreements. [Status](STATUS.md) describes the actual status. [The operating order](AGENTS.md) specifies the actions of the command.

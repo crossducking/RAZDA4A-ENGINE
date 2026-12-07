@@ -1,32 +1,32 @@
-# Как устроен кадр Engine R
+# How the Engine R frame works
 
-Аудит 6 декабря 2026 года. Код контроля `c654066`. Две ветви работы сходятся на подготовке ресурсов для GPU.
+Audit December 6, 2026. Control code `c654066`. Two branches of work converge on preparing resources for the GPU.
 
 ```text
-Загрузчик → нативный код игры → платформенные вызовы
-                                   ├─ архив → DirectStorage → XMem → версия данных
-                                   └─ D3D12.X → запись и перевод списков → дескрипторы
+Loader → native game code → platform calls
+├─ archive → DirectStorage → XMem → data version
+└─ D3D12.X → writing and translating lists → descriptors
                                                                         ↓
-                      обновление изменённых ресурсов → отправка → очереди D3D12
-                                                               ├─ fence → возврат ресурсов
-                                                               └─ Present → интервал показа
+updating changed resources → sending → D3D12 queues
+├─ fence → return of resources
+└─ Present → display interval
 ```
 
-[Исходная карта модулей](../victory/docs/architecture.md) описывает назначение библиотек. Подробности аудита сгруппированы по вопросу. Обозначения закрытых источников V и P даны в [инвентаризации](../research/inventory.md).
+[The source module map](../victory/docs/architecture.md) describes the purpose of the libraries. Audit details are grouped by issue. The designations of private source archives V and P are given in [inventory](../research/inventory.md).
 
-| Что выясняем | Доказательство и его границы |
+| What are we finding out | Proof and its limits |
 |---|---|
-| [Откуда берутся 20+ ГиБ](memory.md) | В одном диагностическом срезе частный commit 22 499 МиБ, рабочий набор 11 609 МиБ. [Разбор защиты при выделении](../research/memory-ownership.md) сужает круг происхождения крупных диапазонов в другой сессии. |
-| [Сколько раз меняется представление данных](streaming.md) | Путь от архива до GPU зависит от сжатия, непрерывности страниц, актуальности и раскладки. Бюджет очереди и число физических копий считаются раздельно. |
-| [Где процессор занят и где ждёт](cpu.md) | Две записи Full показывают разницу между обычными кадрами и длинными паузами. Профиль CPU выделяет обработку страниц при подготовке таблиц. |
-| [Где возникает разрыв перед GPU](gpu.md) | В одном из интервалов около 309 мс прошло до перевода короткой записи. По меткам одной очереди нельзя судить о загрузке всего адаптера. |
+| [Where does 20+ GiB](memory.md) come from | In one diagnostic slice, the private commit is 22499 MiB, the working set is 11609 MiB. [Allocation protection analysis ](../research/memory-ownership.md) narrows down the origin of large ranges in another session. |
+| [How many times does the data representation change](streaming.md) | The path from the archive to the GPU depends on compression, page continuity, relevance, and layout. The queue budget and the number of physical copies are considered separately. |
+| [Where the processor is busy and where it is waiting](cpu.md) | Two Full recordings show the difference between regular frames and long pauses. The CPU profile allocates page processing to table preparation. |
+| [Where the gap occurs before GPU](gpu.md) | In one of the intervals, about 309 ms elapsed before the short recording was translated. The labels of one queue cannot be used to judge the load on the entire adapter. |
 
-## Что имеет значение для решений
+## What matters for decisions
 
-**Обычный кадр.** В игровом профиле медиана типичного интервала по шести запускам 62,38 мс. Даже при условном устранении длинных пауз [пересчёт](../benchmarks/README.md) остаётся далёк от 30 FPS. Проверяем стоимость подготовки таблиц, выявления изменений и передачи версий.
+**Typical frame.** In the gaming profile, the median typical interval across six runs is 62.38 ms. Even with the conditional elimination of long pauses [recalculation](../benchmarks/README.md) remains far from 30 FPS. We check the cost of preparing tables, detecting changes and transferring versions.
 
-**Длинные паузы.** В каждом из шести запусков они встречаются на 71–76 с. Важна цепочка от задержавшегося производителя до опоздавшего показа. Метрики страниц и задержек получены в разных сессиях. Объединять их как события одного кадра нельзя.
+**Long pauses.** In each of the six runs they occur at 71–76 s. The chain from the delayed producer to the late display is important. Page and latency metrics are obtained across different sessions. You cannot combine them as events of one frame.
 
-**Корректность.** Снимок нужен, если исходные байты перезапишут до завершения чтения. Удалять его можно только при доказанном сроке жизни другой эквивалентной версии. Аналогично пропуск обновления требует сохранения видимости всех записей, включая алиасы и результат GPU. Ускорение при уменьшении работы сцены проверяют отдельно.
+**Correctness.** A snapshot is needed if the original bytes are overwritten before the read is completed. It can only be deleted if the lifespan of another equivalent version has been proven. Similarly, skipping an update requires maintaining visibility of all entries, including aliases and the GPU result. Acceleration when reducing scene work is checked separately.
 
-Дальше см. [реестр проверяемых объяснений](../research/hypotheses.md) и [программу работ](../research/roadmap.md).
+Further see [register of verified explanations](../research/hypotheses.md) and [work program](../research/roadmap.md).

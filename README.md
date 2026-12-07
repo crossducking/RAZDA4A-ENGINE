@@ -1,10 +1,10 @@
 # RAZDA4A ENGINE · Engine R P01
 
-**[Download P01 with the Windows x64 launcher](https://github.com/crossducking/RAZDA4A-ENGINE/releases/download/engine-r-p01/RAZDA4A-ENGINE-P01-win-x64.zip)** · [Release and checksums](https://github.com/crossducking/RAZDA4A-ENGINE/releases/tag/engine-r-p01) · [Source ZIP](https://github.com/crossducking/RAZDA4A-ENGINE/archive/refs/heads/main.zip) · [Русский](README.ru.md)
+**[Download P01 with the Windows x64 launcher](https://github.com/crossducking/RAZDA4A-ENGINE/releases/download/engine-r-p01/RAZDA4A-ENGINE-P01-win-x64.zip)** · [Release and checksums](https://github.com/crossducking/RAZDA4A-ENGINE/releases/tag/engine-r-p01) · [Source ZIP](https://github.com/crossducking/RAZDA4A-ENGINE/archive/refs/heads/main.zip)
 
 Engine R runs a supported console title on Windows x64. Victory loads the PE image, handles memory and system calls, and translates graphics commands to Direct3D 12. Supply your own complete unpacked game. No game content is distributed.
 
-**P01 is the recommended starting point for development.** `main` contains the [runtime source](victory/), [WPF launcher](victory/tools/launcher/), build script and research. Use the `engine-r-p01` tag to reproduce this snapshot. The previous standalone EXEs and BAT files in the repository root still run **Wave 14** for compatibility. [dev](https://github.com/crossducking/RAZDA4A-ENGINE/tree/dev) and [v2-clean](https://github.com/crossducking/RAZDA4A-ENGINE/tree/v2-clean) have separate histories.
+**P01 is the recommended starting point for development.** `main` contains the [runtime source](victory/), [WPF launcher](victory/tools/launcher/), build script and research. Use the `engine-r-p01` tag to reproduce this snapshot. Legacy Wave 14 executables have been removed from the current tree because the old runtime embedded a private build path. Use P01 through the launcher below. Older BAT files are historical. [dev](https://github.com/crossducking/RAZDA4A-ENGINE/tree/dev) and [v2-clean](https://github.com/crossducking/RAZDA4A-ENGINE/tree/v2-clean) have separate histories.
 
 ## Quick start
 
@@ -14,7 +14,7 @@ Engine R runs a supported console title on Windows x64. Victory loads the PE ima
 
 Use 64-bit Windows 10/11, an AVX2 CPU, AMD RDNA2+ with D3D12 Mesh Shaders, SSD storage and the [.NET 8 Desktop Runtime x64](https://dotnet.microsoft.com/download/dotnet/8.0). Tested on a Ryzen 5 5600, 16 GiB RAM, RX 9060 XT 16 GiB and Windows 10 build 19045. Leave free space for physical memory backing, caches and logs. These results have not been validated on 8 GiB GPUs.
 
-Back up `data` before updating. Each copy keeps its own `cache`, `physical` and `logs`. The optional pagefile helper changes Windows settings and is unnecessary for startup. Verify against [P01 SHA-256](P01-SHA256SUMS.txt). [Wave 14 checksums](SHA256SUMS.txt) cover the root binaries.
+Back up `data` before updating. Each copy keeps its own `cache`, `physical` and `logs`. The optional pagefile helper changes Windows settings and is unnecessary for startup. Verify against [P01 SHA-256](P01-SHA256SUMS.txt). [Dependency checksums](SHA256SUMS.txt) cover the shared runtime DLLs.
 
 ## Why P01
 
@@ -73,6 +73,8 @@ The two compiler commands alone do not package dependencies. The public executab
 
 P01 reported median GPU 3D activity of 50.8%. Across 2,412 matched frames, one queue was empty for an estimated 29.12 ms/frame, including 17.22 ms of submitter work. This fence-based estimate covers one queue. Investigate what work is ready before `refresh`. To replay HW-07 on a separate branch run `git apply experiments/hw07-early-submit.patch` at the root, then rebuild. Set `VICTORY_EARLY_SUBMIT` in an exported BAT. The launcher clears inherited switches.
 
-**Start with the [A/A → A/P → P/A plan](STATUS.md)**. [Architecture](architecture/overview.md) · [Hypotheses](research/hypotheses.md) · [Experiment log](research/experiments.md) · [Protocol](benchmarks/README.md) · [Analysis and benchmarks](tools/) · [Build and checks](docs/en/security-and-build.md). Detailed lab notes are in Russian. Historical IDs identify local revisions. Raw traces, private lab automation, saves and game data are excluded.
+**Start with the [A/A → A/P → P/A plan](STATUS.md)**. [Architecture](architecture/overview.md) · [Hypotheses](research/hypotheses.md) · [Experiment log](research/experiments.md) · [Protocol](benchmarks/README.md) · [Analysis and benchmarks](tools/) · [Build and checks](docs/en/security-and-build.md). Historical IDs identify local revisions. Raw traces, private lab automation, saves and game data are excluded.
+
+[English documentation and privacy audit](docs/en/documentation-audit.md).
 
 Built on Victory and contributions to RAZDA4A XEN. [GPL-3.0-or-later](LICENSE). Third-party DLLs have separate license terms. [Asset policy](victory/docs/asset-policy.md).

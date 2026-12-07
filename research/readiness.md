@@ -1,57 +1,57 @@
-# CPU-02 · когда готовые команды остаются в очереди
+# CPU-02 · when ready commands remain in the queue
 
-6 декабря 2026 · только архив · диагностическая ветка `26e36bb`. [Пример записи 11634](../architecture/gpu.md) повторяется как явление в двух трассах из пяти. Долгие ожидания готовых записей совпадают с промежутками без видимых команд GPU. Связь с длительностью показа кадра остаётся открытой. Менять число потоков или порядок выдачи по этому результату рано.
+December 6, 2026 · archive only · diagnostic thread `26e36bb`. [Example entry 11634](../architecture/gpu.md) is repeated as a phenomenon in two of the five traces. Long waits for ready records coincide with periods of no visible GPU commands. The connection with the duration of the frame display remains open. It is too early to change the number of threads or the order of output based on this result.
 
-## Что удалось сопоставить
+## What we managed to compare
 
-В каждом файле 13 маркеров `a frame ends` одного потока задают 12 интервалов. Обычный длится от 50 включительно до 100 мс, длинный — свыше 150 мс. Промежуточные и короткие остались в общих итогах. Для сравнения внутри файла применён [прежний фильтр нагрузки](../architecture/cpu.md) с mesh и 6 000–8 999 draws. В столбце «Пары» показано число независимых сравнений длинного с обычным при одинаковом числе отправок, без повторного использования интервалов.
+In each file, 13 markers `a frame ends` of one thread define 12 intervals. A normal one lasts from 50 to 100 ms inclusive, a long one lasts over 150 ms. Intermediate and short remained in the overall results. For comparison, [the previous load filter](../architecture/cpu.md) with mesh and 6000–8999 draws was used inside the file. The Pairs column shows the number of independent comparisons between long and normal for the same number of sends, without reusing intervals.
 
-| Запись | Длинных / обычных | После фильтра | Пары | Готовность → извлечение, всего | Из них дольше 50 мс | Время без видимых отправок GPU |
+| Record | Long/regular | After filter | Couples | Ready → retrieved, total | Of these longer than 50 ms | Time without visible GPU dispatches |
 |---|---:|---:|---:|---:|---:|---:|
-| 160 | 0 / 4 | 0 / 1 | 0 | 2 135 | 0 | 53,49% |
-| 175 | 0 / 4 | 0 / 2 | 0 | 2 128 | 0 | 52,76% |
-| 190 | 4 / 7 | 2 / 1 | 1 | 2 263 | 523 | 78,68% |
-| 205 | 11 / 0 | 4 / 0 | 0 | 2 193 | 1 856 | 88,93% |
-| 220 | 0 / 9 | 0 / 4 | 0 | 2 206 | 0 | 53,92% |
+| 160 | 0 / 4 | 0 / 1 | 0 | 2135 | 0 | 53.49% |
+| 175 | 0 / 4 | 0 / 2 | 0 | 2128 | 0 | 52.76% |
+| 190 | 4 / 7 | 2 / 1 | 1 | 2263 | 523 | 78.68% |
+| 205 | 11 / 0 | 4 / 0 | 0 | 2193 | 1856 | 88.93% |
+| 220 | 0 / 9 | 0 / 4 | 0 | 2206 | 0 | 53.92% |
 
-В длинных интервалах 190 и 205 пробелы GPU составляют 89,14% и 88,93% времени. Одновременно пробел и хотя бы одно ожидание свыше 50 мс занимают 69,16% и 85,90% всей длительности этих интервалов. В обычных интервалах 190 это 51,61% пробелов и 0% совмещения. Видимость ограничена событиями `submission N` на дорожке 0. Другие очереди и занятость всего устройства по этим данным неизвестны.
+At long intervals 190 and 205, GPU gaps are 89.14% and 88.93% of the time. At the same time, a space and at least one wait over 50 ms occupy 69.16% and 85.90% of the entire duration of these intervals. In regular 190 intervals, that's 51.61% gaps and 0% aligned. Visibility is limited to events `submission N` on track 0. Other queues and occupancy of the entire device are unknown from this data.
 
-### Почему одной пары мало
+### Why one pair is not enough
 
-В 190 все три кандидата имеют по 20 отправок. Ближайшие по числу draws — 6957 и 6958. Разница относительно меньшего составляет 13,7%. При допуске 10% не остаётся ни одной пары. Строка 6956 даёт альтернативу с тем же обычным интервалом.
+In 190, all three candidates have 20 submissions. The closest draws in terms of number are 6957 and 6958. The difference relative to the smaller one is 13.7%. With a tolerance of 10%, no pairs remain. Line 6956 gives an alternative with the same regular spacing.
 
-| ID завершения | Draws | Между маркерами игры, мс | Между Present хоста, мс | Полностью внутри, записей | Медиана ожидания, мс | GPU, мс |
+| Completion ID | Draws | Between game markers, ms | Between Present host, ms | Entirely inside, records | Median wait, ms | GPU, ms |
 |---|---:|---:|---:|---:|---:|---:|
-| 6956 | 8 745 | 349,805 | 292,108 | 161 | 261,938 | 28,065 |
-| 6957 | 8 269 | 186,377 | 67,082 | 135 | 42,192 | 29,613 |
-| 6958 | 7 270 | 66,723 | 64,772 | 166 | 35,547 | 33,248 |
+| 6956 | 8745 | 349.805 | 292.108 | 161 | 261.938 | 28.065 |
+| 6957 | 8269 | 186.377 | 67.082 | 135 | 42.192 | 29.613 |
+| 6958 | 7270 | 66.723 | 64.772 | 166 | 35.547 | 33.248 |
 
-Медиана внутри одного интервала пропускает ожидания через границу и смещена к коротким. Для совпадения с GPU учитывается и часть пересекающих границу ожиданий. У 6957 и 6958 различие между маркерами игры почти исчезает при измерении по Present хоста. Оба показателя характеризуют разные этапы конвейера. Фактическое появление изображения на дисплее здесь не измерено.
+The median within one interval misses expectations across the border and is biased towards short ones. To match the GPU, the part of the expectations crossing the boundary is also taken into account. With the 6957 and 6958, the difference between the game markers almost disappears when measured by the host's Present. Both indicators characterize different stages of the pipeline. The actual appearance of the image on the display is not measured here.
 
-## Что делали пять обработчиков
+## What did the five handlers do?
 
-На каждой записи объединены все промежутки ожидания свыше 50 мс. Внутри них вычислено пересечение с `thin.translate` отдельно по каждому потоку. Для сравнения тем же способом обработаны все обычные интервалы 190. В столбце «Все пять» измерено время по общим часам, в остальных трёх столбцах справа — сумма по потокам и доли от неё.
+Each recording combines all wait times greater than 50 ms. Inside them, the intersection with `thin.translate` was calculated separately for each flow. For comparison, all the usual intervals of 190 were processed in the same way. In the “All Five” column, time is measured by total hours, in the other three columns on the right - the sum by threads and shares of it.
 
-| Выборка | Окно, мс | Все пять внутри перевода, мс | Сумма перевода, мс | Вызовы ≥50 мкс | Зарегистрированные ожидания |
+| Sampling | Window, ms | All five inside translation, ms | Transfer amount, ms | Calls ≥50 µs | Registered Expectations |
 |---|---:|---:|---:|---:|---:|
-| 190, обычные интервалы | 461,889 | 440,156 | 2 269,362 | 48,22% | 5,28% |
-| 190, длинная очередь | 913,495 | 806,330 | 4 459,193 | 80,36% | 6,42% |
-| 205, длинная очередь | 3 217,657 | 3 150,552 | 16 020,832 | 80,30% | 3,00% |
+| 190, regular intervals | 461.889 | 440.156 | 2269.362 | 48.22% | 5.28% |
+| 190, long queue | 913.495 | 806.330 | 4459.193 | 80.36% | 6.42% |
+| 205, long line | 3217.657 | 3150.552 | 16020.832 | 80.30% | 3.00% |
 
-Вызовы и ожидания вложены. Из времени длинных вызовов зарегистрированные ожидания покрывают 7,49% и 3,57% в двух выборках с очередью. Доли складывать нельзя. Учитываются перехваченные ожидания от 2 мкс. Вытеснение потока, страничные ошибки и неперехваченные блокировки остаются возможными. Время внутри функции не определяет загрузку ядра.
+Challenges and expectations are embedded. Of the long call times, recorded waits cover 7.49% and 3.57% in the two queue samples. Shares cannot be added. Intercepted waits from 2 µs are taken into account. Thread preemption, page faults, and uncaught locks are still possible. The time inside the function does not determine the kernel load.
 
-В общих отчётах `timeline.190.txt` и `timeline.205.txt` в разделе `list calls of 50 us or more` по суммарному времени лидирует `list::execute_indirect`, затем `list::state::dispatch`. Ранг относится ко всему отчёту. Отдельный диапазон JSON не имеет имени функции. В ревизии `26e36bb` под `victory/crates/victory-gpu/src` таймер в `list.rs:152–160` охватывает захват `state` и вызов с этим состоянием. `copystat.rs:1149–1153` снимает длительность до записи события. Наличие `copystat::recorded` в стеке не измеряет стоимость самой диагностики. Влияние диагностики на выполнение в целом остаётся [известным ограничением](experiments.md).
+In the general reports `timeline.190.txt` and `timeline.205.txt` in the `list calls of 50 us or more` section, `list::execute_indirect` is in the lead in terms of total time, then `list::state::dispatch`. The rank applies to the entire report. A separate JSON range does not have a function name. In revision `26e36bb` under `victory/crates/victory-gpu/src`, the timer in `list.rs:152–160` covers capturing `state` and calling with this state. `copystat.rs:1149–1153` removes the duration before the event is recorded. The presence of `copystat::recorded` in the stack does not measure the cost of the diagnostic itself. The impact of diagnostics on overall execution remains [a known limitation](experiments.md).
 
-## Воспроизведение и ограничения
+## Reproduction and restrictions
 
-Из корня, Python 3.11+, `P` задан по [инвентаризации](inventory.md). Скрипт только читает локальный архив, сверяет [хеши входов](../benchmarks/readiness.json), ревизию, завершение, размеры и отсутствие потерь по счётчику. Без архива доступна вторая команда.
+From root, Python 3.11+, `P` set by [inventory](inventory.md). The script only reads the local archive, checks [input hashes](../benchmarks/readiness.json), revision, completion, sizes and absence of losses against the counter. The second command is available without the archive.
 
 ```sh
 python3 -B tools/audit_readiness.py "$P"
 python3 -B -m unittest discover -s tools -p 'test_*.py'
 ```
 
-- В каждом файле `title.present_return` предшествует закрывающему маркеру. В хосте пропущено первое измерение длительности. Для ID N проверены строка N−1 в pacing с отсчётом от единицы, поле frame=N−1 в gate, время, draws и признак показа. На 70 соседних парах `behind.present` длительность укладывается между минимальным и максимальным расстоянием вызовов с допуском 1 мкс. Прямой индекс не проходит проверку в каждом из пяти файлов.
-- В `list/thin.rs` метки `thin.ready` и `thin.dequeue` окружают постановку под мьютексом и извлечение. Один ID может появляться снова. [Анализатор](../tools/audit_readiness.py) расходует каждую пару один раз в пределах файла, объединяет перекрытия до вычисления длительности. 50 мс — порог отбора для разбора. Время учитывается с момента готовности, включая первые 50 мс.
-- Основная оценка требует начала и конца между крайними маркерами. В 190 у 61 извлечения нет начала. В 205 ещё 74 длинных ожидания заканчиваются в хвосте записи. При их учёте только до последней границы объединение вырастает на 1,644 мс, совмещение с пробелом GPU — на 0,711 мс.
-- Цикл закрыт из-за отсутствия повторных сопоставимых пар. Для следующей проверки нужны совпадающие нагрузка и фаза, связь конкретного списка с последним читателем и Present, а также различение выполнения на CPU, вытеснения и ожидания. Сначала использовать существующие выборки. Сопоставление ID разных сессий недопустимо.
+- In each file, `title.present_return` precedes the closing marker. The host is missing the first duration dimension. For ID N, the N−1 line in pacing counting from one, the frame=N−1 field in gate, time, draws, and the display attribute were checked. On 70 neighboring `behind.present` pairs, the duration fits between the minimum and maximum call distances with a tolerance of 1 μs. The forward index fails the test on each of the five files.
+- In `list/thin.rs`, the labels `thin.ready` and `thin.dequeue` surround the mutex insertion and retrieval. One ID may appear again. [Analyzer](../tools/audit_readiness.py) spends each pair once within the file, concatenating the overlaps before calculating the duration. 50 ms is the selection threshold for parsing. Time is taken from the moment of readiness, including the first 50 ms.
+- The main score requires a start and end between the outer markers. In 190, 61 extractions have no beginning. At 205, another 74 long waits end at the tail of the record. When taking them into account only up to the last boundary, the merging increases by 1.644 ms, and merging with the GPU space increases by 0.711 ms.
+- The cycle is closed due to the lack of repeated comparable pairs. The next check requires matching load and phase, association of a particular list with the last reader and Present, and distinguishing between CPU execution, preemption and wait. Use existing selections first. Matching IDs of different sessions is not allowed.

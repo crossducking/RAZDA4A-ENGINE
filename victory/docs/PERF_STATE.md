@@ -1,85 +1,85 @@
-# Engine R P01 · 7 декабря 2026
+# Engine R P01 December 7, 2026
 
-[HW-06, ручная прогулка](../../benchmarks/hw06-game.md) на P01 с предварительным чтением и штатным пулом. За 155 с получены 2 447 кадров, 15,79 FPS, p99 171,8 мс, 28 интервалов свыше 150 мс. Участок 60–110 с дал 15,78 FPS против 15,38 у R01. Условия подгрузки различались. Для отдельной оценки переключателя требуется повтор на одном EXE.
+[HW-06, manual walk](../../benchmarks/hw06-game.md) on P01 with pre-read and regular pool. In 155 s, 2447 frames, 15.79 FPS, p99 171.8 ms, 28 intervals over 150 ms were obtained. The 60-110 s section gave 15.78 FPS versus 15.38 for R01. Loading conditions varied. Separate evaluation of a switch requires a replay on a single EXE.
 
-[HW-07](../../benchmarks/hw07.md) в host.rs и host/early_submit.rs проверял более раннее завершение группы. В первой паре 15,87 → 15,10 FPS, в обратной 14,65 → 12,18 FPS. Не принят. Патч доступен отдельно от основного кода. Профиль P01 находится в tools/launcher/Services/P01.cs.
+[HW-07](../../benchmarks/hw07.md) in host.rs and host/early_submit.rs checked for earlier group termination. In the first pair 15.87 → 15.10 FPS, in the reverse 14.65 → 12.18 FPS. Not accepted. The patch is available separately from the main code. The P01 profile is located in tools/launcher/Services/P01.cs.
 
-# HW-06 · первое чтение прямых копий · 2026-12-07
+# HW-06 · first reading of direct copies · 2026-12-07
 
-Прототип от `7952976`. В `host/send.rs` перед выделением UPLOAD модуль `host/send/cold.rs` проверяет до 256 страниц уже выбранных полных блоков по 64 КиБ. Если отсутствуют минимум 16 и минимум четверть выборки, `VICTORY_DIRECT_PREFETCH=1` просит Windows подготовить эти блоки. Независимый `VICTORY_DIRECT_BURST=1` выбирает для прямых копий в `land.rs` пул до восьми потоков с учётом вызывающего. При обоих выключенных флагах запросов к Windows и дополнительного пула нет. Версии данных, синхронизация и набор копируемых байтов не меняются.
+Prototype from `7952976`. In `host/send.rs`, before allocating UPLOAD, module `host/send/cold.rs` checks up to 256 pages of already allocated full 64 KiB blocks. If the 16 minimum and the quarter sample minimum are missing, `VICTORY_DIRECT_PREFETCH=1` asks Windows to prepare these blocks. Independent `VICTORY_DIRECT_BURST=1` selects a pool of up to eight threads for direct copies to `land.rs`, taking into account the caller. With both flags turned off, there are no requests to Windows and no additional pool. Data versions, synchronization, and the set of bytes copied do not change.
 
-Стенд 2, Ryzen 5 5600, 16 ГиБ RAM, RX 9060 XT. Изолированный тест `48BB63E8EFCB` от запроса до готовности UPLOAD, без игры и исполнения команд GPU. A — контроль, P — подсказка, B — пул, X — совместно. Порядок APBX и XBPA, по 12 измерений после прогрева в каждом направлении для шести сценариев. Все 576 измерений прошли проверку данных и неизменного повтора. На первом чтении 16 МиБ медианы A/P/B/X составили 13,41/7,84/7,99/7,53 мс. При прогретой половине быстрее P, 4,22 против 7,10 мс у A. При прогреве через другое отображение X хуже в обоих порядках, 2,41 против 1,62 мс у A. В первом порядке максимум на первом чтении у X хуже A, 22,87 против 13,80 мс. Устойчивого вывода о редких паузах нет.
+Test rig 2, Ryzen 5 5600, 16 GiB RAM, RX 9060 XT. Isolated test `48BB63E8EFCB` from request to UPLOAD readiness, without playing or executing GPU commands. A - control, P - hint, B - pool, X - shared. Order APBX and XBPA, 12 measurements after warm-up in each direction for six scenarios. All 576 measurements were subject to data verification and constant replication. On the first 16 MiB reading, median A/P/B/X were 13.41/7.84/7.99/7.53 ms. When warmed up, the half is faster than P, 4.22 vs. 7.10 ms for A. When warmed up through another mapping, X is worse in both orders, 2.41 vs. 1.62 ms for A. In the first order, the maximum on the first reading is worse for X than A, 22.87 vs. 13.80 ms. There is no stable conclusion about rare pauses.
 
-Оставить оба флага выключенными. Сравнить A и P на воспроизводимой сцене, отдельно проверить X при наличии запаса CPU. В диагностической сборке сводка `direct reads 15s coverage` показывает выборку, число отсутствующих страниц, объём принятых подсказок и запросы пула. Для оценки реального ввода с диска нужны независимые данные о чтении. Удалить сводку после игрового сравнения. Игровые FPS и сроки появления текстур не измерялись. Первичные агрегаты — HW-06, серии A1–A2, P1–P2, B1–B2, X1–X2.
+Leave both flags disabled. Compare A and P on the playback scene, check X separately if there is enough CPU available. In the diagnostic build, the `direct reads 15s coverage` summary shows the sample, number of missing pages, volume of hints accepted, and pool requests. To estimate actual disk input, independent read data is needed. Remove summary after game comparison. Game FPS and texture appearance times were not measured. Primary units - HW-06, series A1–A2, P1–P2, B1–B2, X1–X2.
 
-# CPU submit при ходьбе · 32 МиБ · 2026-12-06
+# CPU submit while walking · 32 MiB · 2026-12-06
 
-В двух прогонах в прямом и обратном порядке общий отрезок 60,75–115 с дал 13,01 и 12,92 нативных FPS. Медианы `sub_total` составили 50,24 и 48,08 мс, `ref_front` 13,02 и 11,99 мс, `card_before` 9,97 и 9,13 мс, `run_def` 9,37 и 8,40 мс. Это данные совпавших по номеру, draws и frametime строк из 706 и 701 интервалов. Медиана `rf_plan` около 1,1 мс, закрытые списки уже кэшируют план refresh. Время операций отдельных потоков, например `rf_buf`, не равно выигрышу по длительности кадра.
+In two runs in forward and reverse order, the total interval of 60.75–115 s gave 13.01 and 12.92 native FPS. The medians of `sub_total` were 50.24 and 48.08 ms, `ref_front` 13.02 and 11.99 ms, `card_before` 9.97 and 9.13 ms, `run_def` 9.37 and 8.40 ms. This is the data of rows of 706 and 701 intervals matching the number, draws and frametime. The median `rf_plan` is about 1.1 ms, closed lists are already cached by the refresh plan. The operation time of individual threads, for example `rf_buf`, is not equal to the gain in frame duration.
 
-В 5-секундных окнах `SEND_DIRECT` занимает от 1,57 до 11,96 мс на кадр и объясняет заметную часть роста `CB_SEND_TAKE` при ходьбе. В этой ветке `send::take` читает страницы памяти игры в буфер отправки. Данные не позволяют отделить больший объём отправки от дорогих чтений или ожидания рабочих потоков. Подтверждённой повторной отправки одних и тех же байтов нет. Предыдущий `a59cdca` убирает промежуточную аллокацию при разбиении диапазонов и сохраняет объём чтения. Следующий измеряемый шаг для этого пути — сопоставить прямые байты, число диапазонов, время чтения и ожидание всех работ по одному номеру submit. Отдельно различать полное обновление и наблюдавшуюся грязную страницу.
+In 5-second windows, `SEND_DIRECT` takes between 1.57 and 11.96 ms per frame and accounts for a noticeable portion of `CB_SEND_TAKE`'s growth when walking. In this thread, `send::take` reads game memory pages into the send buffer. The data doesn't allow you to separate higher send volume from expensive reads or waits for worker threads. There is no confirmed re-sending of the same bytes. The previous `a59cdca` removes intermediate allocation when splitting ranges and saves the reading volume. The next measurable step for this path is to compare the direct bytes, number of ranges, read time and wait of all jobs for one submit number. Separately distinguish between a complete update and an observed dirty page.
 
-Для контрольного сравнения накладных расходов профилировщика `VICTORY_ROUTE_GATE_FILE` даёт короткий CSV по Present. В нём есть observed draws, флаг успешного Present, наличие записанной mesh-команды, вызовы submit и создания PSO, отброшенные draws и состояние загрузок текстур. Признак mesh означает запись команды в список, итоговые группы косвенного вызова определяются GPU. Сравнение на одном EXE с одним сейвом и прогретым кэшем использует три режима: полный Phase 2, Phase 2 без широкого CSV и выключенный Phase 2. Во всех трёх используется один лёгкий gate и `VICTORY_FRAME_TIMES_FILE`, FG выключен. Требуются прямой и обратный порядок. Проверка на GPU и измерение накладных расходов ожидаются.
+To benchmark profiler overhead, `VICTORY_ROUTE_GATE_FILE` provides a short CSV of Present. It contains observed draws, a successful Present flag, the presence of a recorded mesh command, calls to submit and PSO creation, discarded draws, and texture loading status. The mesh attribute means the command is written to a list; the resulting indirect call groups are determined by the GPU. A comparison on one EXE with one save and a warmed-up cache uses three modes: full Phase 2, Phase 2 without wide CSV and Phase 2 turned off. All three use one light gate and `VICTORY_FRAME_TIMES_FILE`, FG is turned off. Forward and reverse order required. GPU testing and overhead measurements are pending.
 
 # Indirect-batch UAV · RX 5700 XT · 2026-12-05
 
-Контроль `29b44e9` добавляет счётчики, фикс `14198c7` возвращает буферы в пул после завершения последнего исполнения списка по fence. Сборка и два целевых Windows-теста прошли. На RX 5700 XT сравнивали диагностику A4 и B с одинаковым расписанием ввода, настройками и исходным кэшем шейдеров. Геометрия стоянки сопоставима. Затем B4 повторил движение по ориентирам зонта и дома. Последнее нажатие L сокращено с 4,8 до 2,2 с, перед ходьбой добавлена пауза 35 с. В B движение было направлено к лестнице, в A4 — к зонту и дому.
+Control `29b44e9` adds counters, fix `14198c7` returns buffers to the pool after the last execution of the fence list is completed. The assembly and two target Windows tests passed. On the RX 5700 XT, diagnostics A4 and B were compared with the same input schedule, settings and source shader cache. The geometry of the parking lot is comparable. B4 then repeated the movement using the landmarks of the umbrella and the house. The last press of L has been reduced from 4.8 to 2.2 seconds, and a pause of 35 seconds has been added before walking. In B the movement was directed towards the stairs, in A4 - towards the umbrella and the house.
 
-| Фаза | Полные кадры A4 → B → B4 | Новые batch UAV A4 → B → B4 | Потеря при уничтожении списка A4 → B → B4 | FPS A4 → B → B4 |
+| Phase | Full frames A4 → B → B4 | New batch UAV A4 → B → B4 | Loss when destroying list A4 → B → B4 | FPS A4 → B → B4 |
 |---|---:|---:|---:|---:|
-| Стоянка | 101 → 161 → 136 | 4391 → 0 → 0 | 4349 → 0 → 0 | 1,69 → 2,70 → 2,28 |
-| Поворот | 17 → 23 → 18 | 907 → 0 → 0 | 904 → 0 → 0 | 1,47 → 1,92 → 1,63 |
-| Ходьба | 29 → 22 → 35 | 1454 → 7 → 0 | 1460 → 0 → 0 | 1,36 → 1,03 → 1,65 |
+| Parking | 101 → 161 → 136 | 4391 → 0 → 0 | 4349 → 0 → 0 | 1.69 → 2.70 → 2.28 |
+| Rotate | 17 → 23 → 18 | 907 → 0 → 0 | 904 → 0 → 0 | 1.47 → 1.92 → 1.63 |
+| Walking | 29 → 22 → 35 | 1454 → 7 → 0 | 1460 → 0 → 0 | 1.36 → 1.03 → 1.65 |
 
-| Фаза | Новые batch UAV, МиБ/кадр A4 → B → B4 | Четыре пути buffer, МиБ/кадр A4 → B → B4 |
+| Phase | New batch UAV, MiB/frame A4 → B → B4 | Four way buffer, MiB/frame A4 → B → B4 |
 |---|---:|---:|
-| Стоянка | 10,87 → 0 → 0 | 127,03 → 109,21 → 117,87 |
-| Поворот | 13,34 → 0 → 0 | 149,60 → 138,19 → 135,18 |
-| Ходьба | 12,53 → 0,08 → 0 | 162,59 → 169,07 → 131,05 |
+| Parking | 10.87 → 0 → 0 | 127.03 → 109.21 → 117.87 |
+| Rotate | 13.34 → 0 → 0 | 149.60 → 138.19 → 135.18 |
+| Walking | 12.53 → 0.08 → 0 | 162.59 → 169.07 → 131.05 |
 
-Всего успешных новых batch UAV в A4 и B было 6752 → 7. Очистка и переполнение пула в измеренных фазах равны нулю. `d3d_alloc_mb` учитывает запрошенные размеры четырёх инструментированных путей buffer до подтверждения успеха. Показатель охватывает часть D3D-аллокаций и не измеряет занятую VRAM. Показатели потоков могут попадать в соседний кадр. В A4 было больше чёрных объектов, в B и B4 больше пропущенных draw на 1000 draw. Записи шейдеров A4 → B по фазам составили 15 → 0 / 0 → 5 / 0 → 30, в B4 — 0. Различия ракурса и положения, пропусков и работы с шейдерами не позволяют приписать изменение FPS фиксу.
+The total number of successful new batch UAVs in A4 and B was 6752 → 7. Cleaning and pool overflow in the measured phases are zero. `d3d_alloc_mb` considers the requested sizes of the four instrumented buffer paths before confirming success. The indicator covers part of D3D allocations and does not measure occupied VRAM. Flow indicators may fall into an adjacent frame. A4 had more black objects, B and B4 had more missed draws per 1000 draws. The entries for shaders A4 → B by phase were 15 → 0 / 0 → 5 / 0 → 30, in B4 - 0. Differences in angle and position, omissions and work with shaders do not allow us to attribute the change in FPS to a fix.
 
-Начальный A завершился OOM, A2 начинался с загрузки, A3 имел другую стартовую сцену и потерю фокуса к концу стоянки. Они не использованы как основная пара. B2 не достиг измерений из-за формата входной трассы.
+The initial A ended OOM, A2 started loading, A3 had a different starting scene and lost focus towards the end of the stop. They are not used as the main pair. B2 did not reach measurements due to input trace format.
 
 # RDNA1 · RX 5700 XT · 2026-11-30
 
-## 1. Цель, стенд и метрики
+## 1. Goal, test rig and metrics
 
-Ветка `feat/rdna1-captured-pass-evidence`; код `c32e4af`, пять коммитов от `e6ea477`. Цель — воспроизвести игровой проход, проверить результат GPU и сохранить видимость данных для следующего читателя. Ориентир для нативных 30 FPS — 33,33 мс между Present.
+Branch `feat/rdna1-captured-pass-evidence`; code `c32e4af`, five commits from `e6ea477`. The goal is to reproduce the game pass, check the GPU result, and keep the data visible for the next reader. The benchmark for native 30 FPS is 33.33 ms between Present.
 
-- Windows 11 Pro, сборка 26300 · Ryzen 7 2700 · RX 5700 XT 8 ГиБ, SM 6.6, MeshShaderTier=0, BarycentricsSupported=0 · ОЗУ 16 ГиБ. Игра на HDD, профиль Series S, FG=0. Восемь одинаковых исходных файлов профиля; сохранения открытого мира нет. Сцена — наружная заставка.
-- `A` = `LAB_ARCHIVE/pass-1480` на Mac. `W` = `LAB_ARCHIVE/pass-1480` на Windows. Пути ниже отсчитываются от этих каталогов; архив остаётся вне Git.
-- Функциональная база `bc4fa38`, кадр 13965 — 2911 draw, 213,849 мс, пара mesh/PS с окончанием PS `7d524cf6` отклонена. На `c32e4af`, кадр 13475 — 2404 draw, 136,839 мс, эта пара отправлена в очередь. Объём работы в кадрах разный. [Checkpoint 03](reports/checkpoint-03.md).
-- Текущий диагностический срез `ours-09` — 495 последовательных интервалов, p50 184,628 мс, p99 1141,917 мс, 0/495 уложились в 33,33 мс. Включены захват и компиляция. Контролируемого замера выигрыша FPS нет. Данные — `A/следы/ours-09-кадры.csv`, `A/следы/ours-09.json`.
-- Архивный проход 1480 повторился в кадре 20223: команды 679 → 683 → 685 → 825, затем композиция до цели 156. Итоговая цель и кадр совпали по всем 518400 захваченным RGB-пикселям 960×540. Проверка — `A/verify_live.py`, изображение — `A/RX5700XT-20223.png`.
+- Windows 11 Pro, build 26300 · Ryzen 7 2700 · RX 5700 XT 8 GiB, SM 6.6, MeshShaderTier=0, BarycentricsSupported=0 · RAM 16 GiB. Game on HDD, Series S profile, FG=0. Eight identical source profile files; There is no open world saving. The scene is an outdoor splash screen.
+- `A` and `W` are anonymized archive roots for the historical captured-pass investigation. References below are relative evidence identifiers. Private machine paths and the source archives are not distributed.
+- Functional base `bc4fa38`, frame 13965 - 2911 draw, 213.849 ms, mesh/PS pair with PS ending `7d524cf6` rejected. On `c32e4af`, frame 13475 - 2404 draw, 136.839 ms, this pair is sent to the queue. The amount of work differs between frames. [Checkpoint 03](reports/checkpoint-03.md).
+- Current diagnostic slice `ours-09` - 495 consecutive intervals, p50 184.628 ms, p99 1141.917 ms, 0/495 within 33.33 ms. Capture and compilation included. There is no controlled measurement of FPS gain. Data - `A/evidence/ours-09-frames.csv`, `A/evidence/ours-09.json`.
+- Archive pass 1480 was repeated at frame 20223: commands 679 → 683 → 685 → 825, then composition to target 156. The final target and frame matched all 518400 captured 960x540 RGB pixels. Check - `A/verify_live.py`, image - `A/RX5700XT-20223.png`.
 
-## 2. Внедрённые изменения и измеренный эффект
+## 2. Implemented changes and measured effect
 
-| Ревизия | Файлы относительно корня репозитория | Что проверено |
+| Revision | Files relative to repository root | What's checked |
 |---|---|---|
-| `d9fc7bd` | `crates/victory-hle/src/modules/xmem.rs`, `crates/victory-gpu/src/descriptor/host.rs` | Трассировка связала выделение игры в 1277 МиБ с двумя счётчиками по 1 КиБ. В повторе кадра 15119 это два раздельных ресурса L0 по 64 КиБ. `A/следы/кадр-15119-два-UAV.txt`. |
-| `dbcd550` | `crates/victory-shader/src/emit/mesh_expand.rs`, `crates/victory-gpu/src/indirect.rs`, `crates/victory-gpu/src/pipeline/host/mesh_fallback.rs` | Compute раскрывает mesh и ограничивает косвенные аргументы. Проверены шесть пар Dispatch/Draw, включая нулевые аргументы и превышение лимита. Реальный косвенный вызов — кадр 20223, команда 2183. `A/следы/кадр-20223-команды.txt`. |
-| `60c32be` | `crates/victory-shader/src/emit/lower.rs`, `crates/victory-shader/src/emit/valu_tests.rs` | Исправлен знак байтового литерала в скалярном произведении. Первый аппаратный вектор до изменения дал 1199580278 при эталоне 1199587190; после изменения тест прошёл. `A/следы/dot-before.txt`, `A/следы/dot-after.txt`. |
-| `bc4fa38` | `crates/victory-shader/src/emit/rect.rs`, `crates/victory-gpu/src/pipeline/host.rs` | Передача весов треугольника через GS. Две ранее отклонённые пары созданы на RX; 8 + 5 draw в кадре 13965. `A/следы/барицентрика-PSO.txt`. |
-| `c32e4af` | `crates/victory-shader/src/io.rs` | Исправлен учёт перезаписи при одинаковой маске исполнения. У PS `f75dc79c7d524cf6` лишние чтения вершин сократились с 21 до 0; драйвер принял PSO, кадр 13475, команда 1314. `A/следы/f75-повтор-на-RX5700XT.txt`. |
+| `d9fc7bd` | `crates/victory-hle/src/modules/xmem.rs`, `crates/victory-gpu/src/descriptor/host.rs` | The trace linked the game allocation in 1277 MiB with two counters in 1 KiB. In the repetition of frame 15119 these are two separate resources L0 of 64 KiB. `A/evidence/frame-15119-two-UAVs.txt`. |
+| `dbcd550` | `crates/victory-shader/src/emit/mesh_expand.rs`, `crates/victory-gpu/src/indirect.rs`, `crates/victory-gpu/src/pipeline/host/mesh_fallback.rs` | Compute expands the mesh and limits indirect arguments. Six Dispatch/Draw pairs were tested, including null arguments and exceeding the limit. The real indirect call is frame 20223, command 2183. `A/evidence/frame-20223-commands.txt`. |
+| `60c32be` | `crates/victory-shader/src/emit/lower.rs`, `crates/victory-shader/src/emit/valu_tests.rs` | Fixed byte literal sign in dot product. The first hardware vector before the change gave 1199580278 with the standard 1199587190; After the change the test passed. `A/evidence/dot-before.txt`, `A/evidence/dot-after.txt`. |
+| `bc4fa38` | `crates/victory-shader/src/emit/rect.rs`, `crates/victory-gpu/src/pipeline/host.rs` | Passing triangle weights via GS. Two previously rejected pairs are created on RX; 8 + 5 draw in frame 13965. `A/evidence/barycentric-PSO.txt`. |
+| `c32e4af` | `crates/victory-shader/src/io.rs` | Fixed accounting for rewrites with the same execution mask. For PS `f75dc79c7d524cf6`, excess vertex reads were reduced from 21 to 0; The driver received PSO, frame 13475, command 1314. `A/evidence/f75-replay-RX5700XT.txt`. |
 
-## 3. Проверенные гипотезы и границы результата
+## 3. Tested hypotheses and result boundaries
 
-- Гипотеза о поиске дескрипторов: на 11091 обращении увеличение кэша с 1024 до 8192 позиций сократило обращения к основной таблице с 903 до 896. Время кадра не измерялось. `A/следы/повтор-поиска.txt`.
-- Два счётчика в одном DEFAULT-буфере сохранили все 65536 байт страницы с учётом ожидаемого обнуления. Принудительный путь через CPU добавлял 2048 Б в каждую сторону и одно ожидание. При прогретой очистке в двух прогонах медиана Dispatch + UAV-барьер около 1,26 мкс при обоих размещениях. `A/следы/replay-15119.txt`, `A/следы/сопоставление-480.txt`.
-- `Step::Fill` читает 480 Б из гостевой памяти для upload. В одном окне `ours-06` пять ожиданий занимали суммарно 35,7 мс/кадр; последний адрес `0x17cfd00`. UAV охватывал 174 МиБ. Точные динамические адреса записей этим журналом не установлены. `A/следы/ours-06-ожидания.txt`.
-- Штатный `CARD_STEPS=1`, `ours-10`: 18,17 заполнения на GPU за кадр в одном окне; зависимая обычная копия оставила одно ожидание 34,6 мс. Журнал — `W\ours-10\runtime.log`, окно 14:21:00 UTC. Отдельный тест сохранял на GPU все 120 слов до перезаписи источника в каждом из семи случаев. `A/следы/480-Б-на-RX.txt`.
-- **Прогон `CARD_STEPS=2` (`ours-11`) прерван владельцем до маркера сцены. Он невалиден для выводов по FPS и frame-time.** Подтверждения — `W\ours-11\manifest.json`, `W\ours-11\finish.txt`, `W\ours-11\result.txt`; файл `W\ours-11\frames\before-world-ops.txt` отсутствовал при остановке.
-- Отдельный прототип для **другой** пары, mesh `857b2e13c9cc107f` + PS `63051e97862e7dad` (первый пропуск кадра 13475, команда 2): тот же VS и шесть цветовых целей, прежнее чтение вершин → `0x80070057`, передача атрибутов через GS → `S_OK`. Контрольный треугольник: **64/64 пикселей, по 21 значению и три веса, ошибок 0**. Игровой PS проверен на создание PSO; проверка пикселей использовала контрольный PS. Игровой runtime этой замены пока не содержит.
-  - Аппаратный протокол: `A/следы/передача-атрибутов-RX.txt`, строки 3–5.
-  - Исходники и повтор: `A/Проверка растеризации/Передача атрибутов/triangle.hlsl`, `A/Проверка растеризации/Передача атрибутов/triangle-probe.cpp`, `A/Проверка растеризации/Передача атрибутов/reproduce.ps1`.
+- Descriptor lookup hypothesis: at 11091 accesses, increasing the cache from 1024 to 8192 positions reduced accesses to the main table from 903 to 896. Frame time was not measured. `A/evidence/lookup-replay.txt`.
+- Two counters in one DEFAULT buffer saved all 65536 bytes of the page, taking into account the expected reset. The forced path through the CPU added 2048 Bytes each way and one wait. With warm-up cleaning in two runs, the median Dispatch + UAV barrier is about 1.26 μs for both placements. `A/evidence/replay-15119.txt`, `A/evidence/comparison-480.txt`.
+- `Step::Fill` reads 480 Bytes from guest memory for upload. In one window `ours-06`, five waits took a total of 35.7 ms/frame; last address `0x17cfd00`. The UAV spanned 174 MiB. The exact dynamic addresses of entries have not been established by this journal. `A/evidence/ours-06-waits.txt`.
+- Standard `CARD_STEPS=1`, `ours-10`: 18.17 GPU fills per frame in one window; the dependent regular copy left one wait of 34.6 ms. Log - `W\ours-10\runtime.log`, window 14:21:00 UTC. A separate test stored all 120 words on the GPU before rewriting the source in each of seven cases. `A/evidence/480-bytes-on-RX.txt`.
+- **Run `CARD_STEPS=2` (`ours-11`) was interrupted by the owner before the scene marker. It is invalid for outputs based on FPS and frame-time.** Confirmations - `W\ours-11\manifest.json`, `W\ours-11\finish.txt`, `W\ours-11\result.txt`; file `W\ours-11\frames\before-world-ops.txt` was missing when stopped.
+- Separate prototype for **different** pair, mesh `857b2e13c9cc107f` + PS `63051e97862e7dad` (first frame skip 13475, command 2): same VS and six color targets, same vertex reading → `0x80070057`, attribute passing via GS → `S_OK`. Control triangle: **64/64 pixels, 21 values ​​and three weights, 0 errors**. Game PS is tested to create PSO; pixel verification used reference PS. The game runtime does not yet contain this replacement.
+- Hardware protocol: `A/evidence/attribute-transfer-RX.txt`, lines 3–5.
+- Sources and repetition: `A/rasterization-check/attribute-transfer/triangle.hlsl`, `A/rasterization-check/attribute-transfer/triangle-probe.cpp`, `A/rasterization-check/attribute-transfer/reproduce.ps1`.
 
-## 4. Инварианты
+## 4. Invariants
 
-- GPU→GPU зависимости соблюдают порядок записей и чтений в очередях. Для игры сохранять видимость запрошенных 80 Б и 16 Б в гостевой памяти. Держать версию констант до последнего читателя, включая случаи перезаписи из CPU.
-- Сохранять знаковые байтовые веса, маски активных дорожек, порядок трёх вершин и ограничение косвенных аргументов. Эталон для действующего пути — команда 1314 кадра 13475.
-- На стенде один владелец GPU по [AGENTS.md](../AGENTS.md). Одинаковые профиль, маршрут, прогрев и FG=0 для сравнения; время загрузки HDD и первого создания PSO фиксировать отдельно. Игровые материалы хранить по [правилам репозитория](asset-policy.md).
+- GPU→GPU dependencies respect the order of writes and reads in queues. For the game, keep the visibility of the requested 80 B and 16 B in the guest memory. Maintain the version of constants until the last reader, including cases of rewriting from the CPU.
+- Preserve signed byte weights, active track masks, three-vertex order, and limiting indirect arguments. The reference for the active path is command 1314 of frame 13475.
+- On test rig there is one GPU owner by [AGENTS.md](../AGENTS.md). Same profile, route, warm-up and FG=0 for comparison; The time of loading the HDD and the first creation of PSO should be recorded separately. Store game materials according to [repository rules](asset-policy.md).
 
-## 5. Следующие два шага
+## 5. Next two steps
 
-1. Завершить `CARD_STEPS=2` на EXE и восьми файлах профиля из `W\ours-09\manifest.json` и `seed.csv`. Дождаться маркера мира. На одинаковом прогретом отрезке сравнить с режимами 0/1: число переносов 480 Б на GPU, причину и длительность остаточных ожиданий, нативные p50/p99 и разброс повторов.
-2. Перенести передачу TEXCOORD1.xyz и TEXCOORD4.xyzw от каждой из трёх вершин в транслятор и GS для адаптеров без аппаратной барицентрики. Повторить контроль 64/64, затем проверить отправку ранее отклонённой пары и её вклад в игровую цветовую цель. Отдельно измерить цену замены на том же маршруте.
+1. Complete `CARD_STEPS=2` on the EXE and the eight profile files from `W\ours-09\manifest.json` and `seed.csv`. Wait for the world marker. On the same warm-up period, compare with modes 0/1: the number of transfers of 480 B to the GPU, the reason and duration of residual waits, native p50/p99 and the spread of repetitions.
+2. Transfer the transmission of TEXCOORD1.xyz and TEXCOORD4.xyzw from each of the three vertices to the translator and GS for adapters without hardware barycentrics. Repeat the 64/64 control, then check the submission of the previously rejected pair and its contribution to the game color goal. Separately measure the cost of replacement on the same route.

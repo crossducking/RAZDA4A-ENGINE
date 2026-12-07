@@ -1,77 +1,77 @@
-# Инженерные решения Engine R · 6 декабря 2026
+# Engine R Engineering Solutions December 6, 2026
 
-Согласовано с владельцем в ходе обсуждения проекта. Номера соответствуют исходным вопросам. Это запись решений, а не отчёт о завершении работ. Реализация начата по отдельному поручению владельца. Следующее изменение принципа оформляется новым решением с причиной, доказательством и ссылкой на заменённый пункт.
+Agreed with the owner during the discussion of the project. The numbers correspond to the original questions. This is a record of decisions, not a report of completion. The implementation began on a separate order from the owner. The next change in the principle is formalized by a new decision with a reason, evidence and a reference to the replaced paragraph.
 
-## Цель и полномочия
+## Purpose and powers
 
-| № | Принятое решение |
+| No. | Decision made |
 |---|---|
-| 01 | Victory служит рабочей основой Engine R. Подсистемы можно глубоко перерабатывать при доказанной необходимости. |
-| 02 | Первый рубеж — устойчивые 30 нативных кадров/с в движении по городу на стенде 2 с 16 ГиБ ОЗУ. Сохраняем качество изображения и подгрузку мира. |
-| 03 | Объясняем крупные расходы памяти даже при достижении FPS. Бюджет гостя не задаёт жёсткий предел процессу Windows. |
-| 04 | Сначала аудит и восстановление причинных связей. Перебор случайных оптимизаций приостанавливаем. |
-| 05 | Один ведущий отвечает за картину системы, контрольную сборку, очередь работ и итоговые решения. Исследователи могут оспорить любой вывод. |
+| 01 | Victory serves as the working basis of Engine R. Subsystems can be deeply redesigned when proven necessary. |
+| 02 | The first milestone is a stable 30 native fps while driving around the city on test rig 2 with 16 GiB of RAM. We maintain image quality and world loading. |
+| 03 | We explain the large memory consumption even when FPS is achieved. The guest budget does not set a hard limit for the Windows process. |
+| 04 | First, audit and restoration of causal relationships. We stop searching for random optimizations. |
+| 05 | One leader is responsible for the system picture, control assembly, work queue and final decisions. Researchers can challenge any conclusion. |
 
-## Данные и ресурсы
+## Data and resources
 
-| № | Принятое решение |
+| No. | Decision made |
 |---|---|
-| 06 | Для крупного расхода выясняем источник, назначение, физическое размещение, копии, читателей, писателей, условия освобождения, цену возврата, CPU и GPU. |
-| 07 | Допускаем смену модели владения и синхронизации CPU/GPU. Сохраняем рабочий контроль и поэтапно проверяем эквивалентность. |
-| 08 | Дополнительная память оправдана, когда она улучшает игровое время и плавность при устойчивой работе в целевом бюджете машины. |
-| 09 | Отдельно оцениваем первый холодный запуск, повтор с прогревом и долгую сессию. Порядок запуска сам по себе не определяет температуру кэша. |
-| 10 | Прослеживаем данные через границы подсистем от источника до последнего читателя. Начинаем с текстуры и буфера, затем геометрия, константы и команды. |
+| 06 | For large expenses, we find out the source, destination, physical location, copies, readers, writers, release conditions, return price, CPU and GPU. |
+| 07 | We allow a change in the CPU/GPU ownership and synchronization model. We maintain operational control and check equivalence step by step. |
+| 08 | Additional memory is justified when it improves gaming time and smoothness while running sustainably within the machine's target budget. |
+| 09 | We separately evaluate the first cold start, the warm-up repeat and the long session. Startup order alone does not determine cache temperature. |
+| 10 | We trace data across subsystem boundaries from the source to the last reader. We start with the texture and buffer, then geometry, constants and commands. |
 
-## Команда
+## Team
 
-| № | Принятое решение |
+| No. | Decision made |
 |---|---|
-| 11 | Закрепляем функции ведущего, специалистов по памяти, CPU, GPU, стримингу, измерениям и независимого рецензента. Роли можно совмещать, сохраняя независимость проверки. |
-| 12 | Агент вправе опровергнуть постановку задачи, остановить бесперспективный поиск и предложить другое направление. Опровержение с доказательством ценно. |
-| 13 | Существенное изменение проверяет другой исследователь по исходным данным. Локальным исправлениям достаточно обычного ревью. |
-| 14 | Чтение и анализ самостоятельны. Новое направление со значительными затратами ставит в очередь ведущий. |
-| 15 | Состояние, доказательства и следующий шаг должны восстанавливаться без истории чатов. |
+| 11 | We are assigning the functions of a presenter, specialists in memory, CPU, GPU, streaming, measurements and an independent reviewer. Roles can be combined while maintaining verification independence. |
+| 12 | The agent has the right to refute the statement of the problem, stop the futile search and suggest another direction. Refutation with evidence is valuable. |
+| 13 | A significant change is verified by another researcher against the original data. For local fixes, a regular review is sufficient. |
+| 14 | Reading and analysis are independent. A new direction with significant costs is put in the queue by the leader. |
+| 15 | State, evidence and next step should be restored without chat history. |
 
-## Проверка гипотез
+## Testing hypotheses
 
-| № | Принятое решение |
+| No. | Decision made |
 |---|---|
-| 16 | Классифицируем унаследованные выводы по доступным доказательствам. Различаем подтверждение, наблюдение, гипотезу, опровержение, устаревший и непроверенный вывод. Сначала используем имеющиеся материалы. |
-| 17 | Для новой телеметрии указываем вопрос, пробел, решение по результату, способ измерения накладных расходов и срок отключения. Проверяем и цену выключенной диагностики. |
-| 18 | Сопоставляем две независимые картины — системный учёт сверху и жизненный цикл конкретных ресурсов снизу. |
-| 19 | Ведём явный остаток по каждому совместимому виду учёта. Отмечаем перекрытия и неопределённость. Неизвестное происхождение нельзя приписывать драйверу без доказательств. |
-| 20 | Начальные пределы — одна главная цель, до трёх аналитических направлений, одна экспериментальная реализация на подсистему и одна тяжёлая работа на стенд. |
-| 21 | После двух неоднозначных циклов оцениваем изученное, пригодность метода, более дешёвую альтернативу и целесообразность продолжения. Решение принимает ведущий. |
-| 22 | Ведущий распределяет работу, выбирает методы, создаёт изолированные ветки и отклоняет опыты с сохранением результатов. Владелец меняет требования, принимает крупные переработки, замену игровой сборки и необратимые действия. |
-| 23 | Различаем обязательные ограничения, инженерные стандарты и рекомендации. Правило можно оспорить с обоснованием. Защитные ограничения сохраняем. |
-| 24 | Единый вход в проект ведёт к цели, сборке, карте системы, доказательствам, занятости и следующему шагу. Подробности читаются по задаче. |
+| 16 | We classify the inherited conclusions according to the available evidence. We distinguish between confirmation, observation, hypothesis, refutation, outdated and untested conclusion. First we use available materials. |
+| 17 | For new telemetry, we indicate the question, space, decision on the result, method of measuring overhead and the shutdown period. We also check the price of disabled diagnostics. |
+| 18 | We compare two independent pictures - system accounting from above and the life cycle of specific resources from below. |
+| 19 | We maintain an explicit balance for each compatible type of accounting. We note overlaps and uncertainty. An unknown origin cannot be attributed to a driver without evidence. |
+| 20 | Initial limits - one main goal, up to three analytical directions, one experimental implementation per subsystem and one hard work on the test rig. |
+| 21 | After two ambiguous cycles, we evaluate what we have learned, the suitability of the method, a cheaper alternative, and the feasibility of continuing. The leader makes the decision. |
+| 22 | The leader distributes the work, selects methods, creates isolated branches and rejects experiments while saving the results. The owner changes the requirements, takes major rework, replacement of the game assembly, and irreversible actions. |
+| 23 | We distinguish between mandatory restrictions, engineering standards and recommendations. The rule can be challenged with justification. We maintain protective restrictions. |
+| 24 | A single sign-on to a project leads to the goal, build, system map, evidence, employment, and next step. Details are read on the task. |
 
-## Совместимость и приёмка
+## Compatibility and acceptance
 
-| № | Принятое решение |
+| No. | Decision made |
 |---|---|
-| 25 | Специализация на целевой игре с разумным разделением подсистем. Универсальность требует обоснованной пользы. |
-| 26 | Сохраняем всё наблюдаемое игрой поведение, включая порядок, версии и видимость данных. Допускаются эквивалентные нативные, объединённые и сокращённые операции. |
-| 27 | Специальные пути для разных возможностей PC допускаются при проверке пользы и корректности каждого пути и резервной реализации. |
-| 28 | Для каждой крупной копии обосновываем независимое хранение через формат, версию, синхронизацию, ограничения устройства или доказанный выигрыш. Алиасы учитываем отдельно. |
-| 29 | Проверяем цену обнаружения изменений, точность диапазонов и ложную работу отдельно от копирования. Разрешено исследовать замену механизма. |
-| 30 | Считаем стоимость создания, преобразования, каждого использования, обновления, простоя, освобождения и повторного создания за весь срок жизни ресурса. |
-| 31 | Восстановление правильности можно принять при снижении FPS. Регистрируем долг производительности и новую нагрузку отдельно. Контрольный кадр также подлежит проверке. |
-| 32 | В основной зачёт не входят генерация кадров, уменьшение детализации, дальности, числа объектов или качества эффектов и пропуск проходов. |
-| 33 | При доказанном структурном ограничении разрешено сравнивать альтернативную реализацию с сохранённым контролем. Масштаб прежних вложений не определяет выбор. Приёмка по № 22. |
+| 25 | Specialization in the target game with a reasonable division of subsystems. Versatility requires justifiable benefits. |
+| 26 | We save all behavior observed by the game, including order, versions and visibility of data. Equivalent native, merged, and shorthand operations are allowed. |
+| 27 | Special paths for different PC capabilities are allowed, subject to verification of the usefulness and correctness of each path and fallback implementation. |
+| 28 | For each large copy, we justify independent storage through format, version, synchronization, device limitations or proven gain. We consider aliases separately. |
+| 29 | We check the cost of detecting changes, the accuracy of ranges and false work separately from copying. Allowed to investigate replacement mechanism. |
+| 30 | We calculate the cost of creation, transformation, each use, update, downtime, release and re-creation over the entire life of the resource. |
+| 31 | Restoring correctness can be accepted when FPS decreases. We register the performance debt and the new load separately. The control frame is also subject to verification. |
+| 32 | The main score does not include frame generation, reduction in detail, range, number of objects or quality of effects, and skipping passes. |
+| 33 | When a structural constraint is proven, it is permissible to compare an alternative implementation with a retained control. The scale of previous investments does not determine the choice. Acceptance according to No. 22. |
 
-## Знания и инструменты
+## Knowledge and tools
 
-| № | Принятое решение |
+| No. | Decision made |
 |---|---|
-| 34 | У каждого вида информации один актуальный источник. Остальные документы ссылаются на него. |
-| 35 | Правила и статус читают все, ориентир начального контекста 3–5 тыс. токенов. Архитектура, исследования и сырые данные открываются по необходимости. |
-| 36 | Реестр хранит ID, владельца, статус, основание, механизм, проверку, критерий опровержения и итог. |
-| 37 | Храним отрицательные результаты с условиями и основанием для нового опыта. |
-| 38 | Большие данные обрабатываем воспроизводимым кодом. Агент проверяет события, интерпретирует результат и определяет следующий вопрос. |
-| 39 | Сначала инвентаризируем существующие запускатели, анализаторы кадров, памяти, CPU/GPU, сравнения и проверки доказательств. Новые инструменты закрывают конкретные пробелы. |
-| 40 | Различаем Play, Benchmark, Diagnostic, Trace и Validation. Фиксируем стоимость режима и отдельно проверяем возможность исключить дорогую диагностику. |
-| 41 | Аудируем правила независимо от авторства. Сохраняем, уточняем, объединяем, переносим или выводим из действия после проверки последствий. |
-| 42 | По ходу работы сообщаем об открытиях, препятствиях и смене направления. В конце даём выводы, доказательства, ограничения, последствия и следующий шаг. Подробности доступны отдельно. |
-| 43 | За непрерывность отвечает ведущий. После этапа обновляет состояние и проверяет восстановление проекта агентом без истории. |
-| 44 | Результат объединяет инженерные принципы, организацию команды, первоначальный аудит и программу оптимизации, позволяющие продолжать проект из нового чата. |
+| 34 | Each type of information has one relevant source. Other documents refer to it. |
+| 35 | Everyone reads the rules and status, the initial context benchmark is 3–5 thousand tokens. Architecture, research and raw data are opened as needed. |
+| 36 | The registry stores ID, owner, status, basis, mechanism, verification, refutation criterion and outcome. |
+| 37 | We store negative results with conditions and grounds for new experiences. |
+| 38 | We process big data with reproducible code. The agent checks the events, interprets the result, and determines the next question. |
+| 39 | First, we take inventory of existing launchers, frame analyzers, memory analyzers, CPU/GPU analyzers, comparisons and evidence checks. New tools fill specific gaps. |
+| 40 | We distinguish between Play, Benchmark, Diagnostic, Trace and Validation. We fix the cost of the mode and separately check the possibility of eliminating expensive diagnostics. |
+| 41 | We listen to the rules regardless of authorship. We save, clarify, combine, transfer or remove from action after checking the consequences. |
+| 42 | As we progress, we report discoveries, obstacles, and changes in direction. At the end we give conclusions, evidence, limitations, consequences and the next step. Details available separately. |
+| 43 | The leader is responsible for continuity. After the stage, updates the state and checks the restoration of the project by the agent without history. |
+| 44 | The result combines engineering principles, team organization, initial audit and optimization program to allow the project to continue from a new chat. |

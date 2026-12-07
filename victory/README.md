@@ -1,7 +1,7 @@
 > **Engine R P01** · [Build both executables and run P01](../README.md). The Wave instructions below describe the earlier upstream layout.
 
 <p align="center">
-  <b>English</b> · <a href="README.ru.md">Русский</a>
+<b>English documentation</b>
 </p>
 
 # RAZDA4A XEN — Active Release Source Branch (`release/stage38-main`, Wave 15)
@@ -79,7 +79,7 @@ cargo test --offline --locked -p victory-gpu --lib -- the_wide_hash_is_the_plain
 - **One commit = one atomic change.** Never mix refactoring, optimization, and unrelated fixes in one commit.
 - **Honest A/B benchmarking:** Always measure **Native FPS (FG OFF)** separately from **Displayed FPS (FSR FG 2x)** on identical warm-cache runs and record verdicts in `docs/reports/checkpoint-NN.md`.
 - **Zero proprietary content:** Never commit game files, SDK headers, personal paths, or trademarked game/studio names — enforced by [`docs/asset-policy.md`](docs/asset-policy.md) and `cargo xtask policy`.
-- **Separate `main` vs `dev` READMEs:** Never copy `dev` README onto `main` or vice-versa; every push to `main` must update the user-facing EN/RU READMEs, `WAVE.json`, `SHA256SUMS.txt`, and `docs/{en,ru}/`. Full rules: [`docs/README-RULES.md`](docs/README-RULES.md).
+- **Separate `main` vs `dev` READMEs:** Never copy `dev` README onto `main` or vice-versa; every push to `main` must update the user-facing English README, `WAVE.json`, `SHA256SUMS.txt`, and `docs/en/`. Full rules: [`docs/README-RULES.md`](docs/README-RULES.md).
 - **Agent engineering manual:** [`AGENTS.md`](AGENTS.md).
 
 ## Key Engineering Docs
