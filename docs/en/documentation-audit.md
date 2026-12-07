@@ -48,3 +48,23 @@ The P01 release package and its pinned checksum remain unchanged. Run P01 using
 [Start-P01.cmd](../../Start-P01.cmd), or follow the [build guide](../../README.md).
 Removing a file from the current tree does not erase it from prior commits.
 History was preserved. Any history rewrite requires a separate coordinated action.
+
+## Subsequent history cleanup
+
+At the owner's request, all published branches and the P01 tag were rewritten
+to remove obsolete executable blobs containing private compiler paths and two
+historical private archive-root references. Generic path examples and synthetic
+network test fixtures remain because they contain no private machine identity.
+Commit author and committer metadata were checked for known private identities.
+
+The runtime and launcher source files under the P01 tag are identical to the
+pre-cleanup snapshot. The downloadable P01 ZIP and its checksum are unchanged.
+The current main tree was preserved, apart from this audit update. All original
+branch names and the release tag name were retained.
+
+Rewritten commit IDs differ. Existing contributors should clone the repository
+again and avoid merging the old history back into the cleaned branches.
+The cleanup affects references controlled by this repository. GitHub may retain
+unreachable objects, cached commit pages or generated archives until its server
+cleanup runs. Other users' clones and forks are outside the repository owner's
+control. GitHub Support must handle any remaining cached sensitive objects.
