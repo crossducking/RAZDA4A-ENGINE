@@ -4,3 +4,8 @@ logs/
 saves-backup/
 *.log
 launcher_prefs.bat
+
+/dist/
+physical/
+__pycache__/
+*.pyc

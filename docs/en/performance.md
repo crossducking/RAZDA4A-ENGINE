@@ -1,3 +1,11 @@
+# Engine R P01 · 2026-12-07
+
+The measured 155 s manual walk delivered 15.79 native FPS, p99 171.8 ms and 28 intervals above 150 ms with FG disabled. [Measurements and caveats](../../benchmarks/hw06-game.md).
+
+---
+
+## Wave 14 · legacy instructions
+
 # Performance (Wave 14)
 
 Native FPS (Frame Generation OFF) is always reported separately from FSR 3.1.6 Frame Generation 2x display FPS.

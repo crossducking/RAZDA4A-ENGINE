@@ -1,3 +1,11 @@
+# Engine R P01 · 2026-12-07
+
+Распакуйте [релиз P01](https://github.com/crossducking/RAZDA4A-ENGINE/releases/tag/engine-r-p01) в новую папку или используйте [Start-P01.cmd](../../Start-P01.cmd). Выберите EXE игры, профиль Engine R P01 и нажмите Launch. Сохранения держите отдельно.
+
+---
+
+## Wave 14 · архивная инструкция
+
 # Запуск
 
 1. Распакуйте весь архив в папку на быстром SSD (держите `D3D12\`, `fidelityfx\` и `presets\` рядом с `.exe`).

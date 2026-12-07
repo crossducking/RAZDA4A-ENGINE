@@ -1,0 +1,10 @@
+{
+  "project": "RAZDA4A ENGINE",
+  "channel": "Engine R P01",
+  "commit": "f471b9d",
+  "date": "2026-12-07",
+  "runtime_exe": "RAZDA4A_XEN.exe",
+  "launcher_exe": "RAZDA4A XEN Launcher.exe",
+  "profile": "p01",
+  "source": "https://github.com/crossducking/RAZDA4A-ENGINE/tree/engine-r-p01/victory"
+}

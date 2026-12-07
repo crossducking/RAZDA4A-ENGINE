@@ -1,3 +1,11 @@
+# Engine R P01 · 2026-12-07
+
+Use [Build-P01.ps1](../../Build-P01.ps1) from the root with MSVC, Rust 1.98.1 and .NET 8 SDK. [Full build steps](../../README.md). Run `powershell -File .\Start-P01.ps1 -CheckOnly` to download and verify the pinned release without opening the game. [P01 hashes](../../P01-SHA256SUMS.txt).
+
+---
+
+## Wave 14 · legacy instructions
+
 # Security, Checksums & Building from Source
 
 ## Verify binaries

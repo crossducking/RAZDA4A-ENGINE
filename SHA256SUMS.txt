@@ -1,3 +1,4 @@
+# Root EXEs are Wave 14. For Engine R P01 use P01-SHA256SUMS.txt.
 # RAZDA4A ENGINE (formerly RAZDA4A XEN) — Wave 14 Binary, Launcher & Runtime DLL SHA-256 Checksums
 # Verify in PowerShell: Get-FileHash .\RAZDA4A_XEN.exe -Algorithm SHA256
 # Or on Linux/macOS:    sha256sum -c SHA256SUMS.txt

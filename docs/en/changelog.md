@@ -1,3 +1,11 @@
+# Engine R P01 · 2026-12-07
+
+P01 adds selective prefetch to direct copies, a fixed launcher profile and a [reproducible build procedure](../../README.md). [Early submission](../../benchmarks/hw07.md) remains experimental.
+
+---
+
+## Wave 14 · legacy instructions
+
 # Technical changelog
 
 ## Wave 14 (Stage 3.8 — Stable Main)

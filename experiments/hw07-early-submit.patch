@@ -1,0 +1,151 @@
+diff --git a/victory/crates/victory-gpu/src/host.rs b/victory/crates/victory-gpu/src/host.rs
+index a78fdcf..059bdcf 100644
+--- a/victory/crates/victory-gpu/src/host.rs
++++ b/victory/crates/victory-gpu/src/host.rs
+@@ -1408,6 +1408,9 @@ fn stood(since: std::time::Instant) {
+     CARD_CLOCK_US[2].fetch_add(since.elapsed().as_micros() as u64, Ordering::Relaxed);
+ }
+ 
++// Published by the first send. Looking at queue occupancy must not start the clock.
++static SUBMIT_CLOCK: OnceLock<Option<CardClock>> = OnceLock::new();
++
+ /// What [`CARD_CLOCK_US`] is measured with.
+ struct CardClock {
+     fence: ID3D12Fence,
+@@ -1455,6 +1458,8 @@ fn card_clock_watch(clock: &'static CardClock) {
+ /// For the frame-rate line: [`CARD_CLOCK_US`] per frame, `ms` being the
+ /// frame's time.
+ fn card_clock_line(frames: f64, ms: f64) {
++    #[cfg(feature = "diagnostics")]
++    early_submit::report();
+     let [idle, behind, stood] = [0, 1, 2].map(|i| CARD_CLOCK_US[i].swap(0, Ordering::Relaxed) as f64 / 1000.0 / frames);
+     tracing::info!(
+         "the card's clock per frame: nothing of ours queued {idle:.1} ms (the card about {:.0}% busy by this count), \
+@@ -4324,7 +4329,9 @@ pub(crate) fn joinable<'a>(ahead: impl Iterator<Item = &'a HostList>, next: &[&H
+     }
+     let mut joined = Vec::new();
+     join_ranges(&mut joined, written);
+-    blocked_by(&joined, next, false).is_none()
++    // The ordinary queue path keeps the next job in place if we decline
++    // this join. Submit the ready group before preparing the next one.
++    blocked_by(&joined, next, false).is_none() && !early_submit::release(&ahead, next)
+ }
+ 
+ /// Whether a bottom-of-pipe write of `list` meets `wait`.
+@@ -4946,6 +4953,7 @@ pub(crate) mod indirects;
+ mod panel;
+ mod place;
+ pub(crate) mod rec;
++mod early_submit;
+ mod send;
+ mod upq;
+ pub(crate) use send::{goes_as_words, words_under};
+@@ -5518,9 +5526,8 @@ impl Host {
+ 
+     /// The card's clock ([`CARD_CLOCK_US`]), made at the first send.
+     fn card_clock(&self) -> Option<&'static CardClock> {
+-        static CLOCK: OnceLock<Option<CardClock>> = OnceLock::new();
+         static WATCH: std::sync::Once = std::sync::Once::new();
+-        let clock = CLOCK
++        let clock = SUBMIT_CLOCK
+             .get_or_init(|| {
+                 // SAFETY: a plain fence on our device.
+                 let fence = unsafe { self.device.CreateFence::<ID3D12Fence>(0, D3D12_FENCE_FLAG_NONE) }.ok()?;
+diff --git a/victory/crates/victory-gpu/src/host/early_submit.rs b/victory/crates/victory-gpu/src/host/early_submit.rs
+new file mode 100644
+index 0000000..24b33d1
+--- /dev/null
++++ b/victory/crates/victory-gpu/src/host/early_submit.rs
+@@ -0,0 +1,92 @@
++//! Let the GPU execute a ready group while the submitter prepares the next job.
++//! Only decline an otherwise legal join, never move work across a job boundary.
++use super::{HostList, SUBMIT_CLOCK};
++use std::sync::OnceLock;
++#[cfg(feature = "diagnostics")]
++use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
++
++fn enabled() -> bool {
++    static ON: OnceLock<bool> = OnceLock::new();
++    *ON.get_or_init(|| crate::switch::on("VICTORY_EARLY_SUBMIT"))
++}
++
++// A scheduling hint, never used for resource ownership or fence completion.
++// Busy clock or no observation yet: keep the original batching decision.
++fn drained() -> bool {
++    SUBMIT_CLOCK
++        .get()
++        .and_then(Option::as_ref)
++        .is_some_and(|clock| clock.state.try_lock().is_ok_and(|state| state.1.is_some()))
++}
++
++// Don't break up batches of tiny copies or markers. A bound PSO is a cheap
++// proxy for work in the prefix. Step count estimates CPU work, not bytes.
++fn worthwhile(has_pipeline: impl FnOnce() -> bool, steps: impl Iterator<Item = usize>) -> bool {
++    const MIN_STEPS: usize = 32;
++    let mut remaining = MIN_STEPS;
++    for n in steps {
++        remaining = remaining.saturating_sub(n);
++        if remaining == 0 {
++            return has_pipeline();
++        }
++    }
++    false
++}
++
++pub(super) fn release(ahead: &[&HostList], next: &[&HostList]) -> bool {
++    if !enabled() {
++        return false;
++    }
++    let idle = drained();
++    let send = idle
++        && worthwhile(
++            || {
++                ahead
++                    .iter()
++                    .any(|l| l.deferred.try_lock().is_ok_and(|d| !d.bound.is_empty()))
++            },
++            next.iter()
++                .map(|l| l.deferred.try_lock().map_or(0, |d| d.copies.len())),
++        );
++    #[cfg(feature = "diagnostics")]
++    COUNTS[usize::from(idle) + usize::from(send)].fetch_add(1, Relaxed);
++    send
++}
++
++// HW-07 only. One relaxed increment per eligible boundary. The normal
++// frame meter already measures empty queue time and the cost of preparation.
++#[cfg(feature = "diagnostics")]
++static COUNTS: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
++
++#[cfg(feature = "diagnostics")]
++pub(super) fn report() {
++    if enabled() {
++        let [busy, kept, released] = COUNTS.each_ref().map(|v| v.swap(0, Relaxed));
++        tracing::info!(busy, kept, released, "early submit decisions");
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn avoid_empty_and_small_tails() {
++        assert!(!worthwhile(|| panic!(), [].into_iter()));
++        assert!(!worthwhile(|| panic!(), [0, 1, 30].into_iter()));
++    }
++
++    #[test]
++    fn require_work_on_both_sides() {
++        assert!(!worthwhile(|| false, [128].into_iter()));
++        assert!(worthwhile(|| true, [10, 22].into_iter()));
++    }
++
++    #[test]
++    fn stop_scanning_at_the_first_sufficient_group() {
++        let steps = [usize::MAX]
++            .into_iter()
++            .chain(std::iter::once_with(|| panic!()));
++        assert!(worthwhile(|| true, steps));
++    }
++}

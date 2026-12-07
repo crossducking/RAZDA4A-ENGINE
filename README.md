@@ -1,65 +1,78 @@
-# RAZDA4A ENGINE — formerly RAZDA4A XEN
+# RAZDA4A ENGINE · Engine R P01
 
-**RAZDA4A ENGINE is the continuation of RAZDA4A XEN under a new name.** An open-source Win64 PE32+ and Direct3D 12 compatibility runtime with a graphical launcher, engineered for real-world performance on everyday hardware (6-core CPUs, 16 GB RAM, and AMD Radeon RDNA2+ GPUs). Supply your own target executable and content.
+**[Download P01 with the Windows x64 launcher](https://github.com/crossducking/RAZDA4A-ENGINE/releases/download/engine-r-p01/RAZDA4A-ENGINE-P01-win-x64.zip)** · [Release and checksums](https://github.com/crossducking/RAZDA4A-ENGINE/releases/tag/engine-r-p01) · [Source ZIP](https://github.com/crossducking/RAZDA4A-ENGINE/archive/refs/heads/main.zip) · [Русский](README.ru.md)
 
-[Русская версия (README.ru.md)](README.ru.md)
+Engine R runs a supported console title on Windows x64. Victory loads the PE image, handles memory and system calls, and translates graphics commands to Direct3D 12. Supply your own complete unpacked game. No game content is distributed.
 
-## Repository branches
-
-- **[`main`](https://github.com/crossducking/RAZDA4A-ENGINE/tree/main) — Stable ready-to-run release (Wave 14 · Stage 3.8 + safe tuned defaults):** prebuilt runtime, `.NET 8 WPF` launcher, Agility SDK, FidelityFX DLLs, and presets.
-- **[`dev`](https://github.com/crossducking/RAZDA4A-ENGINE/tree/dev) — Full development source snapshot:** Rust runtime + launcher source code, tests, and build tooling.
-- **[`v2-clean`](https://github.com/crossducking/RAZDA4A-ENGINE/tree/v2-clean) — v2 overview and roadmap:** the next runtime for budget and mid-range PCs; active development is local.
-
----
-
-## Why `main` is on Wave 14 (with upgraded launch defaults)
-
-We intentionally rolled `main` back from experimental Wave 15/16 builds to **Wave 14 (Stage 3.8, `4af821b`)** and tuned its default launch parameters so users get the best combination of **visual stability** and **native FPS**:
-
-- **No post-Wave 14 mesh deformation regressions:** later experimental descriptor changes introduced intermittent character mesh/face stretching. Wave 14 predates that regression completely.
-- **Peak measured native FPS on 6-core / 16 GB RAM systems:** **17.8–19.9 native FPS** in open scenes (`p50` 52–56 ms, `p99` 78–92 ms) and **16.3–17.0 native FPS** in dense 10k-draw scenes on Ryzen 5 5600 + 16 GB DDR4 + RX 9060 XT (and **~31 native / 62–63 FG** on Ryzen 7 7800X3D).
-- **Major memory & allocation wins:** `ro_tex_epoch` SRV invariance, `SharedShadowPool`, and `State::reset` buffer reuse reduce WDDM kernel allocations by **542×** and lower RAM working set by ~3.7 GB.
-- **Upgraded safe script defaults (`RAZDA4A XEN.bat`):** `VICTORY_FILE_PHYSICAL=0` and `VICTORY_STAGING_BAR=0` are now off by default in the Main profile to eliminate crashes and stalls on Windows 10 WDDM 2.7 and non-ReBAR systems. Safe Mode (`presets\4_Safe_Mode_8GB_12GB_VRAM.bat`) enables `VICTORY_FILE_PHYSICAL=1` and tighter VRAM budgets for 8–12 GB GPUs.
-
----
-
-## What we are building next (`v2-clean`)
-
-**All active v2 development is currently local.** We are rebuilding the runtime for budget and mid-range PCs, aiming for steadier frame times, lower memory pressure, and more predictable behaviour.
-
-As of 1 December 2026, the local prototype passes early startup, creates worker threads, and reaches the point where data loading needs to take over. Research for the next stages is documented, and individual experiments have shown promising results. Integration and hardware checks still have open issues; a complete rendered run and an overall FPS gain have not yet been demonstrated by this milestone.
-
-We have learned that a 16 GB target must account for the whole system, and that isolated improvements need to prove useful in real runs. The current priority is to close startup gaps and open checks, then connect the next stages and reach first frames. Stability, budget-PC validation, and public testing follow.
-
-The public [`v2-clean`](https://github.com/crossducking/RAZDA4A-ENGINE/tree/v2-clean) branch contains only the overview, current progress, and roadmap. Use `main` for the ready-to-run Wave 14 package. No v2 release date or specific performance gain is promised.
-
----
-
-## Requirements
-
-Windows 10 or 11 (64-bit), an `x86-64-v3` CPU (AVX2), an AMD Radeon RDNA2 or newer GPU with DirectX 12 Ultimate mesh shader support (8–16 GB VRAM), 16 GB RAM, and an SSD. The graphical launcher requires the **.NET 8 Desktop Runtime**.
+**P01 is the recommended starting point for development.** `main` contains the [runtime source](victory/), [WPF launcher](victory/tools/launcher/), build script and research. Use the `engine-r-p01` tag to reproduce this snapshot. The previous standalone EXEs and BAT files in the repository root still run **Wave 14** for compatibility. [dev](https://github.com/crossducking/RAZDA4A-ENGINE/tree/dev) and [v2-clean](https://github.com/crossducking/RAZDA4A-ENGINE/tree/v2-clean) have separate histories.
 
 ## Quick start
 
-1. Download and extract the entire `main` package into one SSD folder (keep `D3D12\`, `fidelityfx\`, and `presets\` intact).
-2. Run `RAZDA4A XEN Launcher.exe` (or `RAZDA4A XEN.bat`) and select your target executable (or edit `config.bat`).
-3. Optional: run `warm_shaders.bat` before launching to pre-warm cached pipelines.
-4. Always verify binaries against [`SHA256SUMS.txt`](SHA256SUMS.txt).
+1. Extract the **complete P01 ZIP** to a fresh, writable SSD folder. From a source checkout, [Start-P01.cmd](Start-P01.cmd) downloads the pinned release, verifies SHA-256 and installs it in `dist\P01`. Later launches work offline.
+2. Open `RAZDA4A XEN Launcher.exe` **inside P01**. Use **Browse** to select your unpacked title EXE in a separate folder with `MicrosoftGame.config` and all game data. Keep `D3D12` and `fidelityfx` next to the runtime.
+3. Choose **Engine R P01 → Launch**. Allow time for initial shader preparation. F2 or ~ toggles mouse look and F3 toggles frame statistics. The launcher may select Safe Mode for low VRAM. The results below apply to P01.
 
-Detailed docs: [Running](docs/en/running.md) · [Performance](docs/en/performance.md) · [Changelog](docs/en/changelog.md) · [Troubleshooting](docs/en/faq-and-troubleshooting.md) · [Security & Build](docs/en/security-and-build.md).
+Use 64-bit Windows 10/11, an AVX2 CPU, AMD RDNA2+ with D3D12 Mesh Shaders, SSD storage and the [.NET 8 Desktop Runtime x64](https://dotnet.microsoft.com/download/dotnet/8.0). Tested on a Ryzen 5 5600, 16 GiB RAM, RX 9060 XT 16 GiB and Windows 10 build 19045. Leave free space for physical memory backing, caches and logs. These results have not been validated on 8 GiB GPUs.
 
-Distributed under [GPL-3.0-or-later](LICENSE). Third-party runtime DLLs may carry separate license terms.
+Back up `data` before updating. Each copy keeps its own `cache`, `physical` and `logs`. The optional pagefile helper changes Windows settings and is unnecessary for startup. Verify against [P01 SHA-256](P01-SHA256SUMS.txt). [Wave 14 checksums](SHA256SUMS.txt) cover the root binaries.
 
-## FAQ and troubleshooting
+## Why P01
 
-**The launcher does not open.** Install the .NET 8 Desktop Runtime, or launch via `RAZDA4A XEN.bat` (PowerShell UI fallback). Keep all extracted files together in the same folder.
+The player reported that stalls on almost every step had subsided. The active walk produced **2,447 frames in 155 s, 15.79 native FPS and 28 frames over 150 ms**. The two longest intervals were 2.24 and 1.23 seconds. Sustained 30 native FPS remains a goal.
 
-**The executable is not found.** Use Browse in the launcher to select your target executable, or set `GAME_DIR` and `GAME_EXE` in `config.bat`.
+| Manual walk and window, s | Native FPS | FG | p50 / p99, ms | >150 ms, count / total s | Textures, MiB |
+|---|---:|---|---:|---:|---:|
+| R01 without prefetch, 10–110 | 12.02 | off | 59.9 / 526.2 | 91 / 31.61 | 4,436 |
+| N01 also without XMem file backing, 10–110 | 8.96 | off | 62.3 / 879.0 | 162 / 56.59 | 2,450 |
+| P01, 10–110 | 18.84 | off | 50.9 / 142.6 | 15 / 5.38 | 1,383 |
+| P01, 60–215 | 15.79 | off | 57.5 / 171.8 | 28 / 10.98 | 4,386 |
 
-**Windows Defender flags the ZIP or `.exe`.** Unsigned open-source archives frequently trigger ML false positives. Verify hashes against [`SHA256SUMS.txt`](SHA256SUMS.txt) or build from [`dev`](https://github.com/crossducking/RAZDA4A-ENGINE/tree/dev).
+P01 loaded much less texture data at first. Over the shared 60–110 s window, P01 reached 15.78 FPS and R01 15.38. Available RAM, route and tracing also differed. This comparison cannot isolate the gain from prefetch. Texture detail arrival and scene completeness still need verification. [Method and limitations](benchmarks/hw06-game.md) · [Frame data](benchmarks/hw06-game.csv) · [Queue data](benchmarks/hw06-queue.csv).
 
-**I run out of memory or see a black screen on 8–12 GB VRAM / 16 GB RAM.** Use `presets\4_Safe_Mode_8GB_12GB_VRAM.bat` (enables `VICTORY_FILE_PHYSICAL=1` and tighter VRAM budgets). On 16 GB RAM systems, a 32–48 GB SSD pagefile is recommended for the Wave 14 runtime (`pagefile_16gb_ram.ps1`).
+The [P01 profile](victory/tools/launcher/Services/P01.cs) pins the 104 measured switches, maps paths locally and sets log filtering. Series S, `VICTORY_DIRECT_PREFETCH=1`, `VICTORY_DIRECT_BURST=0`, `VICTORY_FILE_PHYSICAL=1`, `VICTORY_THIN_THREADS=5`, `VICTORY_FIDELITYFX_FRAMEGEN=0`. Custom overrides are disabled. Outside the launcher, direct prefetch is opt-in.
 
-**Which GPUs are supported?** AMD Radeon RDNA2 or newer with DirectX 12 Ultimate mesh shader support. GPUs with less than 8 GB VRAM are not supported.
+The [direct copy plan](victory/crates/victory-gpu/src/host/send.rs) already identifies the requested ranges. [cold.rs](victory/crates/victory-gpu/src/host/send/cold.rs) samples the first page of up to 256 complete 64 KiB blocks. With at least 16 missing pages covering at least a quarter of the sample, it coalesces adjacent selected blocks and calls `PrefetchVirtualMemory`. Copy ordering, freshness checks and completion waits stay in place. No deferred texture queue is introduced. The XMem file backs emulated physical memory. The game still reads its own assets separately.
 
-**Where can I report a bug?** Run `collect_logs.bat` (automatically redacts local usernames and paths) and attach the report to a [GitHub Issue](https://github.com/crossducking/RAZDA4A-ENGINE/issues).
+## Build both executables
+
+Install Git, Visual Studio Build Tools with x64 C++ and Windows SDK, rustup with MSVC and the .NET 8 SDK. [rust-toolchain.toml](victory/rust-toolchain.toml) pins Rust 1.98.1. Close the game and open x64 Developer PowerShell. The first build needs access to Cargo and NuGet dependencies.
+
+```powershell
+git clone --branch engine-r-p01 https://github.com/crossducking/RAZDA4A-ENGINE.git
+cd RAZDA4A-ENGINE
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Build-P01.ps1
+& '.\dist\P01-local\RAZDA4A XEN Launcher.exe'
+```
+
+[Build-P01.ps1](Build-P01.ps1) checks four DLLs, places `D3D12Core.dll` in `target\diag\D3D12` **before compilation**, runs the two build commands below from `victory` and copies `target\diag\victory.exe` as `RAZDA4A_XEN.exe`. It verifies SDK 620 with `config` and runs `--check-p01` without the game. It honors `CARGO_TARGET_DIR`. For another build choose a fresh `-OutputDir`. Use `-Offline` only after restoring dependencies.
+
+```powershell
+cd victory
+cargo build --locked --profile diag -p victory --features diagnostics
+dotnet publish tools\launcher\Razda4aLauncher.csproj -c Release -r win-x64 --self-contained false
+cargo test --offline --locked -p xtask
+cargo xtask policy
+cd ..
+python -B -m unittest discover -s tools
+python -B -m unittest discover -s tools/hw04
+```
+
+The two compiler commands alone do not package dependencies. The public executables were rebuilt with compiler path remapping. In-game measurements used the lab executable from `f471b9d`. Runtime sources match, binary hashes differ. Diagnostics write `logs\pacing.csv`, `logs\route-gate.csv` and `logs\last_run.log`. Monitor free space and publish only anonymized aggregates.
+
+## Findings and next steps
+
+| Experiment | Measured result and decision |
+|---|---|
+| [HW-01 · CPU, GPU and buses](benchmarks/hw01.md) | Detiling 16 MiB of BC7 from UPLOAD on GPU took about 2.00 ms vs 2.62 on CPU. No benefit at 64 KiB. Test large jobs under rendering load. |
+| [HW-02 · memory](benchmarks/hw02.md) | A 64 MiB VRAM copy through CPU completion reached 87–88 GB/s on COPY and about 125 on DIRECT. Timings depend on the queue. Keep queue selection unchanged. |
+| [HW-03 · waits](benchmarks/hw03.md) | The submitter waited 1.29 ms for GPU data in a 146.77 ms slow frame. Fence waits explain little of this stall. |
+| [HW-04 · replay without a game](benchmarks/hw04.md) | Copy preparation and refresh took 44.79 vs 15.01 ms/frame. First access to pages can delay either stage. |
+| [HW-05 · split refresh](benchmarks/hw05.md) | Few redundant copies remained after freshness checks. S01 still stalled. |
+| [HW-06 · prefetch](benchmarks/hw06.md) | First access to 16 MiB saved 5.88 of 13.41 ms. Data warmed through an adjacent mapping cost 0.79 ms extra. Use selective prefetch and the existing pool. |
+| [HW-07 · early submit](benchmarks/hw07.md) | A1 → B1 gave 15.87 → 15.10 FPS, B2 → A2 gave 14.65 → 12.18. The effect reversed. The [patch](experiments/hw07-early-submit.patch) remains separate. |
+
+P01 reported median GPU 3D activity of 50.8%. Across 2,412 matched frames, one queue was empty for an estimated 29.12 ms/frame, including 17.22 ms of submitter work. This fence-based estimate covers one queue. Investigate what work is ready before `refresh`. To replay HW-07 on a separate branch run `git apply experiments/hw07-early-submit.patch` at the root, then rebuild. Set `VICTORY_EARLY_SUBMIT` in an exported BAT. The launcher clears inherited switches.
+
+**Start with the [A/A → A/P → P/A plan](STATUS.md)**. [Architecture](architecture/overview.md) · [Hypotheses](research/hypotheses.md) · [Experiment log](research/experiments.md) · [Protocol](benchmarks/README.md) · [Analysis and benchmarks](tools/) · [Build and checks](docs/en/security-and-build.md). Detailed lab notes are in Russian. Historical IDs identify local revisions. Raw traces, private lab automation, saves and game data are excluded.
+
+Built on Victory and contributions to RAZDA4A XEN. [GPL-3.0-or-later](LICENSE). Third-party DLLs have separate license terms. [Asset policy](victory/docs/asset-policy.md).

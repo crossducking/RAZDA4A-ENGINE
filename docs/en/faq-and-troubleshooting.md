@@ -1,3 +1,11 @@
+# Engine R P01 · 2026-12-07
+
+If P01 is absent from the profile list, open the launcher inside the P01 package. Check the .NET 8 Desktop Runtime x64, [checksums](../../P01-SHA256SUMS.txt), available space and logs/last_run.log. Never publish raw logs.
+
+---
+
+## Wave 14 · legacy instructions
+
 # Troubleshooting
 
 - **Launcher does not open:** Install the .NET 8 Desktop Runtime, or start via `RAZDA4A XEN.bat` (PowerShell UI fallback).

@@ -1,3 +1,11 @@
+# Engine R P01 · 2026-12-07
+
+Extract the [P01 release](https://github.com/crossducking/RAZDA4A-ENGINE/releases/tag/engine-r-p01) into a new folder or use [Start-P01.cmd](../../Start-P01.cmd). Choose the title EXE, select Engine R P01 and click Launch. Keep saves separate.
+
+---
+
+## Wave 14 · legacy instructions
+
 # Running
 
 1. Extract the full archive to a fast SSD directory (keep `D3D12\`, `fidelityfx\`, and `presets\` alongside the executables).
